@@ -32,6 +32,21 @@ function Roll.Pattern()
   return Roll.pattern
 end
 
+-- Other clients see "Ada Wren rolls 42 (1-100)". The client that rolled sees "You roll 42 (1-100)".
+-- Rolls are recorded only by the raid leader, so their own /roll is the "You roll" line.
+function Roll.Parse(text)
+  if type(text) ~= "string" then return end
+  local roller, amount, low, high = text:match(Roll.Pattern())
+  if not roller then
+    amount, low, high = text:match("^You roll (%d+) %((%d+)%-(%d+)%)$")
+    if not amount then amount, low, high = text:match("^You roll a (%d+) %((%d+)%-(%d+)%)$") end
+    if amount then roller = TGC.PlayerName() end
+  end
+  amount, low, high = tonumber(amount), tonumber(low), tonumber(high)
+  if not roller or not amount or not low or not high then return end
+  return roller, amount, low, high
+end
+
 function Roll.SenderIsLeader(sender)
   local leader = TGC.LeaderName()
   return leader ~= nil and TGC.SamePlayer(leader, sender)
@@ -641,8 +656,7 @@ end
 function Roll.OnSystem(text)
   if not TGC.IsRaidLeader() then return end
   if TGC.Secret(text) or type(text) ~= "string" then return end
-  local roller, amount, low, high = text:match(Roll.Pattern())
-  amount, low, high = tonumber(amount), tonumber(low), tonumber(high)
+  local roller, amount, low, high = Roll.Parse(text)
   if not roller or not amount or low ~= 1 or (high ~= 100 and high ~= 99) then return end
   local member, unclear = TGC.ResolveMember(roller)
   if unclear or not member then return end
@@ -657,6 +671,7 @@ function Roll.OnSystem(text)
     if response then
       response.choice = choice
       response.roll = amount
+      if TGC.SamePlayer(member.name, TGC.PlayerName()) then TGC.watch.mine = choice end
       Roll.Publish()
     end
     return

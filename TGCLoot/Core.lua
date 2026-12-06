@@ -2064,6 +2064,34 @@ function TGC.LogicTest()
     TGC._leader = wasLeader
     return false, "roll 99"
   end
+  local savedPlayerName = TGC.PlayerName
+  TGC.PlayerName = function() return "Ada Wren" end
+  TGC.watch.mine = nil
+  TGC.Roll.OnSystem("You roll 64 (1-100)")
+  if response.choice ~= "MS" or response.roll ~= 64 or TGC.watch.mine ~= "MS" then
+    TGC.PlayerName = savedPlayerName
+    TGC.GroupRoster = savedRollRoster
+    TGC.session.active = false
+    TGC._leader = wasLeader
+    return false, "self roll 100"
+  end
+  TGC.Roll.OnSystem("You roll 3 (1-99)")
+  if response.choice ~= "OS" or response.roll ~= 3 or TGC.watch.mine ~= "OS" then
+    TGC.PlayerName = savedPlayerName
+    TGC.GroupRoster = savedRollRoster
+    TGC.session.active = false
+    TGC._leader = wasLeader
+    return false, "self roll 99"
+  end
+  TGC.Roll.OnSystem("You roll a 11 (1-100)")
+  if response.choice ~= "MS" or response.roll ~= 11 then
+    TGC.PlayerName = savedPlayerName
+    TGC.GroupRoster = savedRollRoster
+    TGC.session.active = false
+    TGC._leader = wasLeader
+    return false, "self roll a"
+  end
+  TGC.PlayerName = savedPlayerName
   TGC.session.active = false
   TGC.session.acceptRolls = true
   response.choice = "MS"
@@ -2081,11 +2109,31 @@ function TGC.LogicTest()
     return false, "tie ignores 99"
   end
   TGC.Roll.OnSystem("Ada Wren rolls 88 (1-100)")
+  if response.choice ~= "MS" or response.roll ~= 88 then
+    TGC.GroupRoster = savedRollRoster
+    TGC.session.active = false
+    TGC.session.acceptRolls = false
+    TGC._leader = wasLeader
+    return false, "tie roll"
+  end
+  response.roll = nil
+  TGC.session.acceptRolls = true
+  TGC.PlayerName = function() return "Ada Wren" end
+  TGC.Roll.OnSystem("You roll 21 (1-99)")
+  if response.choice ~= "MS" or response.roll ~= nil then
+    TGC.PlayerName = savedPlayerName
+    TGC.GroupRoster = savedRollRoster
+    TGC.session.acceptRolls = false
+    TGC._leader = wasLeader
+    return false, "self tie ignores 99"
+  end
+  TGC.Roll.OnSystem("You roll 70 (1-100)")
+  TGC.PlayerName = savedPlayerName
   TGC.GroupRoster = savedRollRoster
   TGC.session.active = false
   TGC.session.acceptRolls = false
   TGC._leader = wasLeader
-  if response.choice ~= "MS" or response.roll ~= 88 then return false, "tie roll" end
+  if response.choice ~= "MS" or response.roll ~= 70 then return false, "self tie roll" end
   local prevLoot = GetLootMethod
   TGC._group = true
   TGC._leader = true
