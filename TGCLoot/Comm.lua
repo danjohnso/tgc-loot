@@ -7,7 +7,6 @@ local Comm = TGC.Comm
 
 Comm.queue = {}
 Comm.parts = {}
-Comm.sawSnapshotRev = nil
 
 local function DataChannel()
   if IsInGuild and IsInGuild() then return "GUILD" end
@@ -96,7 +95,7 @@ end
 function Comm.Hello()
   if not TGC.db then return end
   local rank = 2
-  if IsGuildLeader and IsGuildLeader() then rank = 0
+  if TGC.IsGuildMaster and TGC.IsGuildMaster() then rank = 0
   elseif TGC.IsOfficer() then rank = 1 end
   Comm.Queue(string.format("H~%d~%d~%d", TGC.db.rev or 0, TGC.ContentSum(TGC.db), rank), "data")
 end
@@ -108,34 +107,41 @@ function Comm.ConsiderRequest()
   Comm.Queue(string.format("N~%d", TGC.db and TGC.db.rev or 0), "data")
 end
 
+function Comm.ShouldServe()
+  if not TGC.IsOfficer() or not TGC.db then return false end
+  local now = GetTime and GetTime() or 0
+  if Comm.lastServeRev == TGC.db.rev and now - (Comm.lastServeAt or 0) < 15 then return false end
+  return true
+end
+
 function Comm.ConsiderServe()
-  if not TGC.IsOfficer() or Comm.serveTimer then return end
+  if not Comm.ShouldServe() or Comm.serveTimer then return end
   Comm.serveTimer = true
-  local delay = (IsGuildLeader and IsGuildLeader()) and 0.4 or 1.3
+  local delay = (TGC.IsGuildMaster and TGC.IsGuildMaster()) and 0.4 or 1.3
   local function fire()
     Comm.serveTimer = false
-    if not TGC.IsOfficer() or not TGC.db then return end
-    if Comm.sawSnapshotRev == TGC.db.rev then return end
-    local now = GetTime and GetTime() or 0
-    if Comm.lastServeRev == TGC.db.rev and now - (Comm.lastServeAt or 0) < 15 then return end
+    if not Comm.ShouldServe() then return end
     Comm.SendSnapshot()
   end
   if C_Timer then C_Timer.After(delay, fire) else fire() end
-end
-
-local function NoteSnapshot(rev)
-  Comm.sawSnapshotRev = rev
 end
 
 function Comm.OnHello(text, sender)
   local rev, sum, rank = text:match("^H~(%d+)~(%d+)~(%d+)$")
   rev, sum, rank = tonumber(rev), tonumber(sum), tonumber(rank)
   if not rev or not TGC.db then return end
-  local officer = TGC.SenderIsOfficer(sender)
+  local officer = TGC.SenderIsOfficer(sender) or rank == 0
+  local senderGM = rank == 0 or (TGC.SenderIsGuildMaster and TGC.SenderIsGuildMaster(sender))
   if officer and rev > TGC.db.rev then
     Comm.ConsiderRequest()
   elseif officer and rev == TGC.db.rev and sum ~= TGC.ContentSum(TGC.db) then
-    TGC.Print(TGC.ShortName(sender) .. " has revision " .. rev .. " as well, but the contents differ.")
+    if senderGM and not TGC.IsGuildMaster() then
+      Comm.ConsiderRequest()
+    elseif TGC.IsGuildMaster() and not senderGM then
+      Comm.ConsiderServe()
+    else
+      TGC.Print(TGC.ShortName(sender) .. " has revision " .. rev .. " as well, but the contents differ.")
+    end
   elseif rev < TGC.db.rev and TGC.IsOfficer() then
     Comm.ConsiderServe()
   end
@@ -145,7 +151,8 @@ end
 function Comm.OnNeed(text, sender)
   local rev = tonumber(text:match("^N~(%d+)$"))
   if not rev or not TGC.db then return end
-  if rev < TGC.db.rev and TGC.IsOfficer() then Comm.ConsiderServe() end
+  if rev < TGC.db.rev and TGC.IsOfficer() then Comm.ConsiderServe()
+  elseif rev == TGC.db.rev and TGC.IsGuildMaster() then Comm.ConsiderServe() end
   TGC.Debug("Need from " .. sender)
 end
 
@@ -154,7 +161,6 @@ function Comm.OnChunk(text, sender)
   rev, sum, index, count = tonumber(rev), tonumber(sum), tonumber(index), tonumber(count)
   if not rev or not index or not count or count < 1 or count > 400 or index < 1 or index > count then return end
   if not TGC.SenderIsOfficer(sender) then return end
-  NoteSnapshot(rev)
   local key = (TGC.Key(sender) or sender) .. "|" .. rev
   local box = Comm.parts[key]
   if not box or box.countExpected ~= count then
@@ -193,7 +199,9 @@ function Comm.OnDelta(text, sender)
     end
     if TGC.InGroup() then
       local leader = TGC.LeaderName()
-      if not leader or not TGC.SamePlayer(leader, sender) then
+      local fromLeader = leader and TGC.SamePlayer(leader, sender)
+      -- A guild-master correction is kept even when that character is not leading the raid.
+      if not fromLeader and not TGC.SenderIsGuildMaster(sender) then
         TGC.Debug("Ignored a loot change from " .. sender .. " because they are not the raid leader.")
         return
       end

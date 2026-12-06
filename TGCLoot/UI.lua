@@ -367,6 +367,9 @@ function UI.RefreshButtons()
   local reason = UI.reason and UI.reason:GetText() or ""
   local manual = UI.manual and UI.manual:GetText() or ""
   local winner = TGC.Roll and TGC.Roll.ResolvedWinner and TGC.Roll.ResolvedWinner()
+  local pick = UI.rollPick
+  local same = pick and winner and pick.key and winner.key and pick.key == winner.key
+  local other = pick and pick.key and not same
   Arm(UI.start, can and link and not active and not awarded)
   Arm(UI.closeBtn, leader and active)
   Arm(UI.ms, open, TGC.watch and TGC.watch.mine == "MS")
@@ -376,7 +379,8 @@ function UI.RefreshButtons()
   if UI.os then UI.os.chosen = TGC.watch and TGC.watch.mine == "OS" end
   if UI.pass then UI.pass.chosen = TGC.watch and TGC.watch.mine == "PASS" end
   Arm(UI.rollBtn, MineInTie())
-  Arm(UI.confirm, can and not active and not awarded and winner ~= nil)
+  local confirm = (winner and not other) or (other and reason ~= "")
+  Arm(UI.confirm, can and not active and not awarded and confirm)
   Arm(UI.override, can and not active and not awarded and UI.rollPick and reason ~= "")
   Arm(UI.give, can and TGC.give and not TGC.give.given)
   Arm(UI.skip, can and link)
@@ -395,6 +399,10 @@ function UI.RefreshButtons()
   Arm(UI.addNote, can)
   Arm(UI.removeNote, can and UI.notePick)
   Arm(UI.saveSettings, can)
+  Arm(UI.saveRoles, can)
+  Arm(UI.saveBank, can)
+  Arm(UI.addMule, can)
+  Arm(UI.removeMule, can)
   Arm(UI.showRecord, TGC.db ~= nil)
   Arm(UI.replace, can)
   Arm(UI.adminUse, can)
@@ -427,7 +435,7 @@ local function PaintRoll()
     if id then UI.ItemLabel(id) end
   else
     UI.itemIcon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
-    UI.itemText:SetText("Alt+click an item in loot, bags, or chat.")
+    UI.itemText:SetText("Shift+click a picked-up item, or alt+click one in loot, bags, or chat.")
     UI.itemText:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
   end
   local tier = (TGC.session and TGC.session.tier) or (TGC.watch and TGC.watch.tier)
@@ -468,26 +476,72 @@ local function PaintRoll()
   else
     UI.lockLabel:SetText("No lockout yet. Starting a roll will open one.")
   end
-  local shown = 0
+  local held = {}
+  if TGC.Loot and TGC.Loot.held then
+    for _, row in ipairs(TGC.Loot.held) do
+      if not row.traded then held[#held + 1] = row end
+    end
+  end
   if TGC.IsRaidLeader and TGC.IsRaidLeader() and TGC.Loot and TGC.Loot.open then
     for _, slot in ipairs(TGC.Loot.slots or {}) do
       local id = TGC.ItemID(slot.link)
       local remembered = id and TGC.db and TGC.db.tierItems[id]
       if (slot.quality or 0) >= 3 or remembered then
-        shown = shown + 1
-        local button = UI.lootButtons[shown]
-        if not button then break end
-        button.link = slot.link
-        button.slot = slot.slot
-        button.icon:SetTexture(ItemTexture(slot.link))
-        local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[slot.quality or 0]
-        if color then button:SetBackdropBorderColor(color.r, color.g, color.b, 1)
-        else button:SetBackdropBorderColor(COLORS.edge[1], COLORS.edge[2], COLORS.edge[3], 1) end
-        button:Show()
+        local seen = false
+        for _, row in ipairs(held) do
+          if row.link == slot.link then seen = true end
+        end
+        if not seen then
+          held[#held + 1] = { link = slot.link, quality = slot.quality, slot = slot.slot, corpse = true }
+        end
       end
     end
   end
+  local shown = 0
+  local now = TGC.Now and TGC.Now() or 0
+  local span = TGC.TRADE_SECONDS or 7200
+  for _, row in ipairs(held) do
+    shown = shown + 1
+    local button = UI.lootButtons[shown]
+    if not button then break end
+    button.link = row.link
+    button.slot = row.slot
+    button.route = row.route
+    button.who = row.who
+    button.tradeUntil = row.tradeUntil
+    button.icon:SetTexture(ItemTexture(row.link))
+    local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[row.quality or 0]
+    if color then button:SetBackdropBorderColor(color.r, color.g, color.b, 1)
+    else button:SetBackdropBorderColor(COLORS.edge[1], COLORS.edge[2], COLORS.edge[3], 1) end
+    if button.bar then
+      if row.tradeUntil then
+        local left = row.tradeUntil - now
+        if left < 0 then left = 0 end
+        button.bar:SetWidth(math.max(1, (22 * left) / span))
+        if left <= 0 then button.bar:SetColorTexture(COLORS.red[1], COLORS.red[2], COLORS.red[3], 1)
+        else button.bar:SetColorTexture(COLORS.gold[1], COLORS.gold[2], COLORS.gold[3], 1) end
+        button.bar:Show()
+      else
+        button.bar:Hide()
+      end
+    end
+    button:Show()
+  end
   for index = shown + 1, #UI.lootButtons do UI.lootButtons[index]:Hide() end
+end
+
+function UI.PaintHeldBars()
+  if not UI.lootButtons then return end
+  local now = TGC.Now and TGC.Now() or 0
+  local span = TGC.TRADE_SECONDS or 7200
+  for _, button in ipairs(UI.lootButtons) do
+    if button:IsShown() and button.bar and button.tradeUntil then
+      local left = button.tradeUntil - now
+      if left < 0 then left = 0 end
+      button.bar:SetWidth(math.max(1, (22 * left) / span))
+      if left <= 0 then button.bar:SetColorTexture(COLORS.red[1], COLORS.red[2], COLORS.red[3], 1) end
+    end
+  end
 end
 
 local function PaintRoster()
@@ -522,15 +576,16 @@ local function PaintRoster()
     row.labels.weeks:SetText(tostring(item.weeks or 0))
     row.labels.tier:SetText(TGC.FormatScore(item.tierScore))
     row.labels.other:SetText(TGC.FormatScore(item.otherScore))
-    row.tip = string.format("%s. Tier score %s (now %d, rate %s, %d wins). Non-tier score %s (now %d, rate %s, %d wins). %d weeks in the window.",
+    row.tip = string.format("%s. Tier score %s (now %d, rate %s, %d wins). Non-tier score %s (now %d, rate %s, %d wins). Off spec %s (now %d, rate %s, %d wins). %d weeks in the window.",
       TGC.StatusName(item.status), TGC.FormatScore(item.tierScore), item.tierCurrent or 0, TGC.FormatScore(item.tierRate), item.tierWins or 0,
-      TGC.FormatScore(item.otherScore), item.otherCurrent or 0, TGC.FormatScore(item.otherRate), item.otherWins or 0, item.weeks or 0)
+      TGC.FormatScore(item.otherScore), item.otherCurrent or 0, TGC.FormatScore(item.otherRate), item.otherWins or 0,
+      TGC.FormatScore(item.osScore), item.osCurrent or 0, TGC.FormatScore(item.osRate), item.osWins or 0, item.weeks or 0)
   end)
   if UI.rosterPick then
     local item = UI.rosterPick
-    UI.detail:SetText(string.format("%s is %s. Tier %s, non-tier %s. %s.",
+    UI.detail:SetText(string.format("%s is %s. Tier %s, non-tier %s, off spec %s. %s.",
       item.name or "", TGC.StatusName(item.status), TGC.FormatScore(item.tierScore), TGC.FormatScore(item.otherScore),
-      item.guild and "Guild" or "Guest"))
+      TGC.FormatScore(item.osScore), item.guild and "Guild" or "Guest"))
   else
     UI.detail:SetText("Select a raider to see both scores. Mark guild or guest if the roster did not.")
   end
@@ -548,7 +603,7 @@ local function PaintHistory()
     row.labels.name:SetTextColor(r, g, b)
     row.labels.item:SetText(UI.ItemLabel(item.item, item.itemName))
     row.labels.spec:SetText(item.spec or "")
-    row.labels.plus:SetText(item.plus and (item.tier and "Tier" or "+1") or "Free")
+    row.labels.plus:SetText(item.plus and (item.spec == "OS" and "OS" or (item.tier and "Tier" or "+1")) or "Free")
     row.labels.plus:SetTextColor(item.plus and COLORS.gold[1] or COLORS.dim[1], item.plus and COLORS.gold[2] or COLORS.dim[2], item.plus and COLORS.gold[3] or COLORS.dim[3])
     local reason = item.reason or ""
     row.tip = reason ~= "" and reason or "Awarded."
@@ -570,6 +625,16 @@ local function PaintNotes()
     SetIdle(UI.setDay, settings.resetDay or 2)
     SetIdle(UI.setHour, settings.resetHour or 15)
     SetIdle(UI.setOfficer, settings.officerMax or 1)
+  end
+  if TGC.db and TGC.db.roles then
+    local roles = TGC.db.roles
+    SetIdle(UI.roleEnchanter, roles.enchanter or "")
+    SetIdle(UI.roleBanker, roles.banker or "")
+    local ids = {}
+    for id in pairs(roles.bankItems or {}) do ids[#ids + 1] = tostring(id) end
+    table.sort(ids, function(a, b) return tonumber(a) < tonumber(b) end)
+    SetIdle(UI.roleBankItems, table.concat(ids, ","))
+    if UI.muleList then UI.muleList:SetText(TGC.RoleSummary and TGC.RoleSummary() or "") end
   end
   if UI.popupCheck and TGC.saved and TGC.saved.ui then
     UI.popupCheck:SetChecked(TGC.saved.ui.popup ~= false)
@@ -608,9 +673,10 @@ local function PaintAdmin()
     local sheet = TGC.Sheet and TGC.Sheet(player, group) or player
     local weeks, otherWins = TGC.TrackStats(sheet, weekNow, false)
     local _, tierWins = TGC.TrackStats(sheet, weekNow, true)
+    local _, osWins = TGC.TrackStats(sheet, weekNow, "OS")
     rows[#rows + 1] = {
       key = key, name = player.name, class = player.class, spec = player.spec or "",
-      guild = player.guild, weeks = weeks, wins = (otherWins or 0) + (tierWins or 0),
+      guild = player.guild, weeks = weeks, wins = (otherWins or 0) + (tierWins or 0) + (osWins or 0),
     }
   end
   table.sort(rows, function(a, b) return (a.name or "") < (b.name or "") end)
@@ -743,7 +809,13 @@ local function BuildRoll(page)
     { key = "rate", title = "Rate", width = 52 },
     { key = "spec", title = "Spec", width = 80 },
     { key = "status", title = "Status", width = 88 },
-  }, -72, "roll", function(data) UI.rollPick = data UI.Refresh() end)
+  }, -72, "roll", function(data)
+    UI.rollPick = data
+    if TGC.Roll and TGC.Roll.Confirm and TGC.session and not TGC.session.active and not TGC.session.awarded and TGC.watch and TGC.watch.closed then
+      TGC.Roll.Confirm(data, UI.reason and UI.reason:GetText() or "")
+    end
+    UI.Refresh()
+  end)
   UI.ms = Button(page, "MS", 52)
   UI.ms:SetPoint("TOPLEFT", 0, -276)
   UI.ms:SetScript("OnClick", function() TGC.Roll.Respond("MS") end)
@@ -777,7 +849,9 @@ local function BuildRoll(page)
   UI.reason:SetScript("OnTextChanged", function() UI.RefreshButtons() end)
   UI.confirm = Button(page, "Confirm", 76)
   UI.confirm:SetPoint("LEFT", UI.reason, "RIGHT", 6, 0)
-  UI.confirm:SetScript("OnClick", function() TGC.Roll.Award(nil, nil, false) end)
+  UI.confirm:SetScript("OnClick", function()
+    TGC.Roll.Confirm(UI.rollPick, UI.reason:GetText())
+  end)
   UI.override = Button(page, "Override", 76)
   UI.override:SetPoint("LEFT", UI.confirm, "RIGHT", 4, 0)
   UI.override:SetScript("OnClick", function()
@@ -815,6 +889,11 @@ local function BuildRoll(page)
     button.icon:SetPoint("TOPLEFT", 1, -1)
     button.icon:SetPoint("BOTTOMRIGHT", -1, 1)
     button.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    button.bar = button:CreateTexture(nil, "OVERLAY")
+    button.bar:SetPoint("BOTTOMLEFT", 2, 2)
+    button.bar:SetHeight(3)
+    button.bar:SetWidth(1)
+    button.bar:Hide()
     button:SetScript("OnClick", function(self)
       if self.link and TGC.Roll then TGC.Roll.SetItem(self.link, self.slot) end
     end)
@@ -822,6 +901,17 @@ local function BuildRoll(page)
       if self.link and GameTooltip then
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetHyperlink(self.link)
+        if self.route == "de" then GameTooltip:AddLine("Disenchant to " .. ((self.who and self.who ~= "") and self.who or "the enchanter"), COLORS.gold[1], COLORS.gold[2], COLORS.gold[3], true)
+        elseif self.route == "bank" then GameTooltip:AddLine("Guild bank via " .. ((self.who and self.who ~= "") and self.who or "the banker"), COLORS.gold[1], COLORS.gold[2], COLORS.gold[3], true)
+        elseif self.route == "mule" then GameTooltip:AddLine("Pack mule " .. (self.who or ""), COLORS.gold[1], COLORS.gold[2], COLORS.gold[3], true)
+        elseif self.route == "awarded" then GameTooltip:AddLine("Awarded to " .. (self.who or ""), COLORS.gold[1], COLORS.gold[2], COLORS.gold[3], true)
+        else GameTooltip:AddLine("Click to roll.", COLORS.dim[1], COLORS.dim[2], COLORS.dim[3], true) end
+        if self.tradeUntil then
+          local left = self.tradeUntil - (TGC.Now and TGC.Now() or 0)
+          if left < 0 then left = 0 end
+          local minutes = math.floor(left / 60)
+          GameTooltip:AddLine(string.format("Trade window %dh %dm", math.floor(minutes / 60), minutes % 60), COLORS.dim[1], COLORS.dim[2], COLORS.dim[3], true)
+        end
         GameTooltip:Show()
       end
     end)
@@ -829,6 +919,11 @@ local function BuildRoll(page)
     button:Hide()
     UI.lootButtons[index] = button
   end
+  local heldHint = Label(page, 11)
+  heldHint:SetPoint("TOPLEFT", 0, -434)
+  heldHint:SetWidth(560)
+  heldHint:SetText("Picked-up loot. The bar is the two-hour trade window. Click an item to roll it. Greens go to the enchanter.")
+  heldHint:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
   local formula = Label(page, 11)
   formula:SetPoint("BOTTOMLEFT", 0, 0)
   formula:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -979,14 +1074,54 @@ local function BuildNotes(page)
     self:SetChecked(not self.checked)
     if TGC.saved and TGC.saved.ui then TGC.saved.ui.popup = self.checked end
   end)
+  local roleHint = Label(page, 11)
+  roleHint:SetPoint("TOPLEFT", 0, -296)
+  roleHint:SetWidth(560)
+  roleHint:SetText("Enchanter gets unwanted items and greens. Banker gets the item ids. A pack mule gets named items, or every item of one quality (0 means no quality rule).")
+  roleHint:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
+  UI.roleEnchanter = Edit(page, 140, 20)
+  UI.roleEnchanter:SetPoint("TOPLEFT", 0, -316)
+  UI.roleBanker = Edit(page, 140, 20)
+  UI.roleBanker:SetPoint("LEFT", UI.roleEnchanter, "RIGHT", 4, 0)
+  UI.saveRoles = Button(page, "Save roles", 90)
+  UI.saveRoles:SetPoint("LEFT", UI.roleBanker, "RIGHT", 4, 0)
+  UI.saveRoles:SetScript("OnClick", function()
+    TGC.SaveRoles(UI.roleEnchanter:GetText(), UI.roleBanker:GetText())
+  end)
+  UI.roleBankItems = Edit(page, 360, 20)
+  UI.roleBankItems:SetPoint("TOPLEFT", 0, -340)
+  UI.saveBank = Button(page, "Bank items", 90)
+  UI.saveBank:SetPoint("LEFT", UI.roleBankItems, "RIGHT", 4, 0)
+  UI.saveBank:SetScript("OnClick", function() TGC.SaveBankItems(UI.roleBankItems:GetText()) end)
+  UI.muleName = Edit(page, 140, 20)
+  UI.muleName:SetPoint("TOPLEFT", 0, -364)
+  UI.muleQuality = Edit(page, 36, 20)
+  UI.muleQuality:SetPoint("LEFT", UI.muleName, "RIGHT", 4, 0)
+  UI.muleItems = Edit(page, 180, 20)
+  UI.muleItems:SetPoint("LEFT", UI.muleQuality, "RIGHT", 4, 0)
+  UI.addMule = Button(page, "Add mule", 80)
+  UI.addMule:SetPoint("LEFT", UI.muleItems, "RIGHT", 4, 0)
+  UI.addMule:SetScript("OnClick", function()
+    TGC.SaveMule(UI.muleName:GetText(), UI.muleQuality:GetText(), UI.muleItems:GetText())
+  end)
+  UI.removeMule = Button(page, "Remove", 70)
+  UI.removeMule:SetPoint("LEFT", UI.addMule, "RIGHT", 4, 0)
+  UI.removeMule:SetScript("OnClick", function() TGC.RemoveMule(UI.muleName:GetText()) end)
+  UI.muleList = Label(page, 11)
+  UI.muleList:SetPoint("TOPLEFT", 0, -388)
+  UI.muleList:SetWidth(560)
+  UI.muleList:SetHeight(28)
+  UI.muleList:SetWordWrap(true)
+  UI.muleList:SetJustifyV("TOP")
+  UI.muleList:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
   local record = Label(page, 11)
-  record:SetPoint("TOPLEFT", 0, -296)
+  record:SetPoint("TOPLEFT", 0, -420)
   record:SetText("Loot record. Show it, copy it, or replace this guild's copy.")
   record:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
-  UI.export = Edit(page, 560, 96, true)
-  UI.export:SetPoint("TOPLEFT", 0, -314)
+  UI.export = Edit(page, 560, 72, true)
+  UI.export:SetPoint("TOPLEFT", 0, -438)
   UI.showRecord = Button(page, "Show record", 110)
-  UI.showRecord:SetPoint("TOPLEFT", 0, -416)
+  UI.showRecord:SetPoint("TOPLEFT", 0, -516)
   UI.showRecord:SetScript("OnClick", function()
     if TGC.db then
       UI.export:SetText(TGC.Encode(TGC.db, false))
@@ -1126,7 +1261,7 @@ end
 
 local function BuildMain()
   main = CreateFrame("Frame", "TGCLootFrame", UIParent, "BackdropTemplate")
-  main:SetSize(600, 640)
+  main:SetSize(600, 760)
   main:SetFrameStrata("DIALOG")
   main:SetMovable(true)
   main:SetClampedToScreen(true)
@@ -1190,6 +1325,12 @@ local function BuildMain()
   BuildNotes(UI.pages.notes)
   BuildAdmin(UI.pages.admin)
   UI.tab = "roll"
+  main:SetScript("OnUpdate", function(self, elapsed)
+    self.acc = (self.acc or 0) + elapsed
+    if self.acc < 1 then return end
+    self.acc = 0
+    if UI.tab == "roll" and self:IsShown() then UI.PaintHeldBars() end
+  end)
   main:Hide()
 end
 
@@ -1373,7 +1514,14 @@ local function BuildPopup()
     { key = "score", title = "Score", width = 70 },
     { key = "now", title = "Now", width = 50 },
     { key = "status", title = "Status", width = 80 },
-  }, -110, "popup", nil)
+  }, -110, "popup", function(data)
+    if not data then return end
+    UI.rollPick = data
+    if TGC.Roll and TGC.Roll.Confirm and TGC.IsRaidLeader and TGC.IsRaidLeader() and TGC.session and not TGC.session.active and not TGC.session.awarded and TGC.watch and TGC.watch.closed then
+      TGC.Roll.Confirm(data, UI.reason and UI.reason:GetText() or "")
+    end
+    UI.Refresh()
+  end)
   UI.popupMs = Button(popup, "MS", 64)
   UI.popupMs:SetPoint("BOTTOMLEFT", 10, 12)
   UI.popupMs:SetScript("OnClick", function() TGC.Roll.Respond("MS") end)
@@ -1450,7 +1598,7 @@ local trackPrompt, attendFrame
 
 local function BuildTrackPrompt()
   trackPrompt = CreateFrame("Frame", "TGCLootTrackPrompt", UIParent, "BackdropTemplate")
-  trackPrompt:SetSize(420, 188)
+  trackPrompt:SetSize(420, 280)
   trackPrompt:SetFrameStrata("DIALOG")
   trackPrompt:SetFrameLevel((main and main:GetFrameLevel() or 0) + 30)
   trackPrompt:SetMovable(true)
@@ -1480,13 +1628,13 @@ local function BuildTrackPrompt()
     if TGC.saved and TGC.saved.ui then TGC.saved.ui.trackKey = "asked" end
     trackPrompt:Hide()
   end)
-  local body = Label(trackPrompt, 12)
-  body:SetPoint("TOPLEFT", 12, -32)
-  body:SetWidth(396)
-  body:SetHeight(36)
-  body:SetWordWrap(true)
-  body:SetJustifyV("TOP")
-  body:SetText("You are leading this group. Use TGC Loot to track loot and attendance for this run?")
+  UI.trackBody = Label(trackPrompt, 12)
+  UI.trackBody:SetPoint("TOPLEFT", 12, -32)
+  UI.trackBody:SetWidth(396)
+  UI.trackBody:SetHeight(36)
+  UI.trackBody:SetWordWrap(true)
+  UI.trackBody:SetJustifyV("TOP")
+  UI.trackBody:SetText("You are leading this group. Start a dated run and confirm the enchanter, banker, and pack mules.")
   local nameLabel = Label(trackPrompt, 11)
   nameLabel:SetPoint("TOPLEFT", 12, -74)
   nameLabel:SetText("Run name")
@@ -1494,20 +1642,37 @@ local function BuildTrackPrompt()
   UI.trackName = Edit(trackPrompt, 220, 20)
   UI.trackName:SetPoint("LEFT", nameLabel, "RIGHT", 8, 0)
   UI.trackName:SetText("Raid")
-  local note = Label(trackPrompt, 11)
-  note:SetPoint("TOPLEFT", 12, -102)
-  note:SetWidth(396)
-  note:SetHeight(32)
-  note:SetWordWrap(true)
-  note:SetJustifyV("TOP")
-  note:SetText("Scores for this run stay on the active raid group. The default group is separate from any later group.")
-  note:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
+  local encLabel = Label(trackPrompt, 11)
+  encLabel:SetPoint("TOPLEFT", 12, -102)
+  encLabel:SetText("Enchanter")
+  encLabel:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
+  UI.trackEnchanter = Edit(trackPrompt, 200, 20)
+  UI.trackEnchanter:SetPoint("LEFT", encLabel, "RIGHT", 8, 0)
+  local bankLabel = Label(trackPrompt, 11)
+  bankLabel:SetPoint("TOPLEFT", 12, -128)
+  bankLabel:SetText("Banker")
+  bankLabel:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
+  UI.trackBanker = Edit(trackPrompt, 200, 20)
+  UI.trackBanker:SetPoint("LEFT", bankLabel, "RIGHT", 8, 0)
+  UI.trackRoles = Label(trackPrompt, 11)
+  UI.trackRoles:SetPoint("TOPLEFT", 12, -156)
+  UI.trackRoles:SetWidth(396)
+  UI.trackRoles:SetHeight(48)
+  UI.trackRoles:SetWordWrap(true)
+  UI.trackRoles:SetJustifyV("TOP")
+  UI.trackRoles:SetTextColor(COLORS.dim[1], COLORS.dim[2], COLORS.dim[3])
   local yes = Button(trackPrompt, "Track this run", 130)
   yes:SetPoint("BOTTOMLEFT", 12, 12)
   yes:SetScript("OnClick", function()
     if TGC.saved and TGC.saved.ui then TGC.saved.ui.trackKey = "asked" end
     local label = UI.trackName:GetText()
+    local enchanter = UI.trackEnchanter:GetText()
+    local banker = UI.trackBanker:GetText()
+    local roles = TGC.db and TGC.db.roles
     trackPrompt:Hide()
+    if roles and ((roles.enchanter or "") ~= enchanter or (roles.banker or "") ~= banker) then
+      TGC.SaveRoles(enchanter, banker)
+    end
     TGC.BeginTracking(label)
   end)
   local no = Button(trackPrompt, "Not now", 90)
@@ -1673,6 +1838,18 @@ function UI.ShowTrackPrompt()
   if not trackPrompt then BuildTrackPrompt() end
   if trackPrompt:IsShown() then return end
   if UI.trackName:GetText() == "" then UI.trackName:SetText("Raid") end
+  local roles = TGC.db and TGC.db.roles or {}
+  if UI.trackEnchanter and UI.trackEnchanter:GetText() == "" then UI.trackEnchanter:SetText(roles.enchanter or "") end
+  if UI.trackBanker and UI.trackBanker:GetText() == "" then UI.trackBanker:SetText(roles.banker or "") end
+  if UI.trackRoles then UI.trackRoles:SetText(TGC.RoleSummary and TGC.RoleSummary() or "") end
+  local master = TGC.Loot and TGC.Loot.Method and TGC.Loot.Method()
+  if UI.trackBody then
+    if master == true then
+      UI.trackBody:SetText("Master loot is on. Start a dated run and confirm the enchanter, banker, and pack mules.")
+    else
+      UI.trackBody:SetText("You are leading this group. Start a dated run and confirm the enchanter, banker, and pack mules.")
+    end
+  end
   trackPrompt:Show()
 end
 

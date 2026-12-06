@@ -22,6 +22,7 @@ local function OnEvent(_, event, ...)
     TGC.BindGuild()
     TGC.RefreshRoster()
     if event == "PLAYER_LOGIN" then
+      if TGC.PruneIfStale then TGC.PruneIfStale() end
       if TGC.UI and TGC.UI.Init then TGC.UI.Init() end
       if C_Timer then C_Timer.After(3, HelloLoop) end
     end
@@ -43,6 +44,14 @@ local function OnEvent(_, event, ...)
     if TGC.Comm and TGC.Comm.OnMessage then TGC.Comm.OnMessage(...) end
   elseif event == "CHAT_MSG_SYSTEM" then
     if TGC.Roll and TGC.Roll.OnSystem then TGC.Roll.OnSystem(...) end
+  elseif event == "CHAT_MSG_LOOT" then
+    if TGC.Loot and TGC.Loot.OnLootMessage then TGC.Loot.OnLootMessage(...) end
+  elseif event == "TRADE_SHOW" then
+    if TGC.Loot and TGC.Loot.OnTradeShow then TGC.Loot.OnTradeShow() end
+  elseif event == "TRADE_CLOSED" then
+    if TGC.Loot and TGC.Loot.OnTradeClosed then TGC.Loot.OnTradeClosed() end
+  elseif event == "PARTY_LOOT_METHOD_CHANGED" then
+    if TGC.UI and TGC.UI.MaybeTrackPrompt then TGC.UI.MaybeTrackPrompt() end
   elseif event == "LOOT_OPENED" then
     if TGC.Loot then
       TGC.Loot.open = true
@@ -62,12 +71,13 @@ local function OnEvent(_, event, ...)
     end
     Refresh()
   elseif event == "GET_ITEM_INFO_RECEIVED" then
+    if TGC.Loot and TGC.Loot.NoteItemInfo then TGC.Loot.NoteItemInfo(...) end
     if TGC.UI and TGC.UI.NoteItem then TGC.UI.NoteItem(...) end
   end
 end
 
 local function Help()
-  TGC.Print("Open the window with /tgcloot or /tgc.")
+  TGC.Print("Open the window with /tgcloot or /tgc. Shift+click a picked-up item to roll it. /roll 100 is main spec, /roll 99 is off spec.")
   TGC.Print("/tgcloot spec Fury — declare your main spec.")
   TGC.Print("/tgcloot lockout MC — start a dated lockout on the active raid group.")
   TGC.Print("/tgcloot attendance — review who is here. First and last name required.")
@@ -182,6 +192,10 @@ if CreateFrame then
   frame:RegisterEvent("GROUP_ROSTER_UPDATE")
   frame:RegisterEvent("CHAT_MSG_ADDON")
   frame:RegisterEvent("CHAT_MSG_SYSTEM")
+  frame:RegisterEvent("CHAT_MSG_LOOT")
+  frame:RegisterEvent("TRADE_SHOW")
+  frame:RegisterEvent("TRADE_CLOSED")
+  frame:RegisterEvent("PARTY_LOOT_METHOD_CHANGED")
   frame:RegisterEvent("LOOT_OPENED")
   frame:RegisterEvent("LOOT_CLOSED")
   frame:RegisterEvent("LOOT_SLOT_CLEARED")

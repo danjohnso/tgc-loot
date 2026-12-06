@@ -1,14 +1,15 @@
--- 6-week weighted +1. No game API calls: the logic tests load this file directly.
+-- 6-week weighted score. No game API calls: the logic tests load this file directly.
 --
--- Score = current lockout contested main-spec items + (2 x historical rate)
--- Historical rate = contested main-spec wins / raid weeks attended, last 6 weeks.
--- Tier and non-tier keep separate wins, rates, and current counts.
+-- Score = current lockout contested items + (2 x historical rate).
+-- Rate = contested wins / raid weeks attended, last 6 weeks.
+-- Main-spec tier, main-spec pieces, and off spec each keep their own wins.
+-- A guild member uses the guild average until their own rate is higher.
+-- A non-guild roller drops the weekly rate for that contest.
 -- Lowest score wins. A tie rolls 1-100.
 local _, TGC = ...
 
 TGC.WINDOW = 6
 TGC.MEMBER_WEEKS = 4
-TGC.GUEST_RAIDS = 4
 
 -- The default raid group keeps weeks, raids, wins, and current counts on the player.
 -- Any other group stores that same shape under player.tracks[group]. This read does not create a track.
@@ -40,7 +41,14 @@ function TGC.InWindow(week, now)
   return type(week) == "number" and type(now) == "number" and week > now - TGC.WINDOW and week <= now
 end
 
-function TGC.TrackStats(player, weekNow, tier)
+local function CountsFor(win, category)
+  if not win or not win.plus then return false end
+  if category == "OS" then return win.spec == "OS" end
+  if win.spec == "OS" then return false end
+  return (win.tier and true or false) == (category and true or false)
+end
+
+function TGC.TrackStats(player, weekNow, category)
   local seen, weeks = {}, 0
   for _, week in ipairs(player and player.weeks or {}) do
     if TGC.InWindow(week, weekNow) and not seen[week] then
@@ -50,7 +58,7 @@ function TGC.TrackStats(player, weekNow, tier)
   end
   local wins = 0
   for _, win in ipairs(player and player.wins or {}) do
-    if win.plus and win.tier == tier and TGC.InWindow(win.w, weekNow) then
+    if CountsFor(win, category) and TGC.InWindow(win.w, weekNow) then
       wins = wins + 1
     end
   end
@@ -66,31 +74,27 @@ function TGC.TrackStats(player, weekNow, tier)
   return weeks, wins, personal, raids
 end
 
-function TGC.MemberStatus(weeks, inGuild, raids)
-  if inGuild then
-    if weeks >= TGC.MEMBER_WEEKS then return "established" end
-    return "new"
-  end
-  if (raids or 0) >= TGC.GUEST_RAIDS then return "regular" end
-  return "pug"
+function TGC.MemberStatus(inGuild, usingOwnRate)
+  if not inGuild then return "pug" end
+  if usingOwnRate then return "established" end
+  return "new"
 end
 
 function TGC.EffectiveRate(status, personal, guildAvg)
-  if status == "established" or status == "regular" then return personal end
-  if status == "new" then
-    local average = guildAvg or 0
-    if personal > average then return personal end
-    return average
-  end
-  return 0
+  if status == "pug" or status == "regular" then return 0 end
+  if status == "established" then return personal or 0 end
+  local average = guildAvg or 0
+  if (personal or 0) > average then return personal or 0 end
+  return average
 end
 
-function TGC.GuildAverage(players, weekNow, tier, isGuild, group)
+function TGC.GuildAverage(players, weekNow, category, isGuild, group)
   local function collect(establishedOnly)
     local wins, weeks = 0, 0
     for key, player in pairs(players or {}) do
       if isGuild(key, player) then
-        local attended, taken = TGC.TrackStats(TGC.Sheet(player, group), weekNow, tier)
+        local attended, taken = TGC.TrackStats(TGC.Sheet(player, group), weekNow, category)
+        -- Four weeks keeps a single raid from defining the guild average.
         local include = establishedOnly and attended >= TGC.MEMBER_WEEKS or (not establishedOnly and attended > 0)
         if include then
           wins = wins + taken
@@ -103,10 +107,11 @@ function TGC.GuildAverage(players, weekNow, tier, isGuild, group)
   return collect(true) or collect(false) or 0
 end
 
-function TGC.PlayerCurrent(player, lockoutId, tier)
+function TGC.PlayerCurrent(player, lockoutId, category)
   local current = player and player.current
   if not current or lockoutId == nil or lockoutId == "" or current.lockout ~= lockoutId then return 0 end
-  if tier then return current.tier or 0 end
+  if category == "OS" then return current.os or 0 end
+  if category then return current.tier or 0 end
   return current.other or 0
 end
 
@@ -115,13 +120,12 @@ function TGC.ScoreOf(current, rate, currentOnly)
   return (current or 0) + 2 * (rate or 0)
 end
 
--- Contested main spec always counts, including an officer picking the winner.
--- An officer redirect of an otherwise free main-spec item also counts.
--- Off spec never counts.
+-- Contested wins count in their own category. An officer redirect of a free main-spec item counts too.
 function TGC.AwardPlus(result, overridden)
-  if not result or result.priority ~= "MS" then return false end
+  if not result or (result.priority ~= "MS" and result.priority ~= "OS") then return false end
   if result.contested then return true end
-  return overridden and true or false
+  if result.priority == "MS" and overridden then return true end
+  return false
 end
 
 function TGC.StatusLetter(status)
@@ -150,7 +154,7 @@ function TGC.Describe(result)
   if not result or result.empty then return "No main spec or off spec rolls yet." end
   local parts = {}
   if result.currentOnly then
-    parts[#parts + 1] = "A guest is competing, so scores are current lockout items only."
+    parts[#parts + 1] = "A guest is rolling, so scores are current lockout items only."
   end
   if not result.contested then
     if result.priority == "MS" then
@@ -158,10 +162,10 @@ function TGC.Describe(result)
     else
       parts[#parts + 1] = "Uncontested off spec. Free, no +1."
     end
-  elseif result.plus then
-    parts[#parts + 1] = "Contested main spec. Lowest score wins and takes a +1."
+  elseif result.priority == "OS" then
+    parts[#parts + 1] = "Contested off spec. Lowest off-spec score wins and takes a +1."
   else
-    parts[#parts + 1] = "Contested off spec. Lowest score wins. Off spec is free."
+    parts[#parts + 1] = "Contested main spec. Lowest score wins and takes a +1."
   end
   if result.winner then
     parts[#parts + 1] = "Leading: " .. (result.winner.name or result.winner.key) .. " (" .. TGC.FormatScore(result.winner.score) .. ")."
@@ -197,6 +201,9 @@ function TGC.SortRows(rows)
     if left == 1 and math.abs((a.score or 0) - (b.score or 0)) > 1e-9 then
       return (a.score or 0) < (b.score or 0)
     end
+    if left == 1 and (a.roll or -1) ~= (b.roll or -1) then
+      return (a.roll or -1) > (b.roll or -1)
+    end
     return (a.name or "") < (b.name or "")
   end)
   return copy
@@ -207,16 +214,34 @@ end
 function TGC.Evaluate(responses, players, weekNow, tier, lockoutId, isGuild, group)
   players = players or {}
   isGuild = isGuild or function() return false end
-  local guildAvg = TGC.GuildAverage(players, weekNow, tier, isGuild, group)
+  local hasMS, hasOS = false, false
+  for _, response in ipairs(responses or {}) do
+    if response.choice == "MS" then hasMS = true
+    elseif response.choice == "OS" then hasOS = true end
+  end
+  local priority = hasMS and "MS" or (hasOS and "OS" or nil)
+  local contestCategory = priority == "OS" and "OS" or tier
+  local averages = {}
+  local function average(category)
+    local key = category == "OS" and "OS" or (category and "T" or "O")
+    if averages[key] == nil then
+      averages[key] = TGC.GuildAverage(players, weekNow, category, isGuild, group)
+    end
+    return averages[key]
+  end
+  local guildAvg = average(contestCategory)
   local ms, os, rows = {}, {}, {}
 
   local function fill(response)
     local player = players[response.key] or {}
     local sheet = TGC.Sheet(player, group)
-    local weeks, wins, personal, raids = TGC.TrackStats(sheet, weekNow, tier)
-    local status = TGC.MemberStatus(weeks, isGuild(response.key, player) and true or false, raids)
-    local rate = TGC.EffectiveRate(status, personal, guildAvg)
-    local current = TGC.PlayerCurrent(sheet, lockoutId, tier)
+    local category = response.choice == "OS" and "OS" or contestCategory
+    local weeks, wins, personal, raids = TGC.TrackStats(sheet, weekNow, category)
+    local inGuild = isGuild(response.key, player) and true or false
+    local rowAvg = average(category)
+    local status = TGC.MemberStatus(inGuild, (personal or 0) > (rowAvg or 0))
+    local rate = TGC.EffectiveRate(status, personal, rowAvg)
+    local current = TGC.PlayerCurrent(sheet, lockoutId, category)
     return {
       key = response.key,
       name = response.name or player.name or response.key,
@@ -233,7 +258,7 @@ function TGC.Evaluate(responses, players, weekNow, tier, lockoutId, isGuild, gro
       current = current,
       status = status,
       statusLetter = TGC.StatusLetter(status),
-      guildAvg = guildAvg,
+      guildAvg = rowAvg,
     }
   end
 
@@ -247,14 +272,11 @@ function TGC.Evaluate(responses, players, weekNow, tier, lockoutId, isGuild, gro
   end
 
   local pool = #ms > 0 and ms or os
-  local priority = #ms > 0 and "MS" or (#os > 0 and "OS" or nil)
   local currentOnly = false
-  if pool and #pool > 0 then
-    for _, row in ipairs(pool) do
-      if row.status == "pug" then
-        currentOnly = true
-        break
-      end
+  for _, row in ipairs(rows) do
+    if (row.choice == "MS" or row.choice == "OS") and row.status == "pug" then
+      currentOnly = true
+      break
     end
   end
   for _, row in ipairs(rows) do
@@ -339,12 +361,16 @@ function TGC.SelfTest()
     player.weeks[#player.weeks + 1] = week
     player.raids[#player.raids + 1] = { w = week, id = raidId }
   end
-  local function win(player, week, tier, lockout)
+  local function win(player, week, tier, lockout, spec)
+    spec = spec or "MS"
     player.wins[#player.wins + 1] = {
-      w = week, tier = tier, item = 1, t = week, lockout = lockout, spec = "MS", plus = true, n = #player.wins + 1,
+      w = week, tier = tier, item = 1, t = week, lockout = lockout, spec = spec, plus = true, n = #player.wins + 1,
     }
-    if player.current.lockout ~= lockout then player.current = { lockout = lockout, tier = 0, other = 0 } end
-    if tier then player.current.tier = player.current.tier + 1 else player.current.other = player.current.other + 1 end
+    if player.current.lockout ~= lockout then player.current = { lockout = lockout, tier = 0, other = 0, os = 0 } end
+    player.current.os = player.current.os or 0
+    if spec == "OS" then player.current.os = player.current.os + 1
+    elseif tier then player.current.tier = player.current.tier + 1
+    else player.current.other = player.current.other + 1 end
   end
 
   local ada = blank("Ada", true)
@@ -358,6 +384,11 @@ function TGC.SelfTest()
   check(newbie.rows[1].status == "new", "under four weeks is new")
   check(math.abs(newbie.rows[1].rate - 0.25) < 1e-9, "new member uses the guild average")
   check(math.abs(newbie.rows[1].score - 0.5) < 1e-9, "score is current plus twice the rate")
+  local slow = blank("Slow", true)
+  for week = 95, 100 do attend(slow, week, "s" .. week) end
+  local held = TGC.Evaluate({ { key = "slow", name = "Slow", choice = "MS" } }, { ada = ada, slow = slow }, 100, false, "none", guild)
+  check(held.rows[1].status == "new", "a member below the average stays on it")
+  check(math.abs(held.rows[1].rate - 0.1) < 1e-9, "six weeks below the average still uses the guild average")
 
   win(bea, 100, false, "r100")
   local lucky = TGC.Evaluate({ { key = "bea", name = "Bea", choice = "MS" } }, players, 100, false, "r100", guild)
@@ -389,11 +420,13 @@ function TGC.SelfTest()
   }, players, 100, false, "none", guild)
   check(one.winner and one.winner.key == "ada" and not one.plus, "one main spec beats off spec and is free")
 
+  win(ada, 100, false, "os1", "OS")
   local offspec = TGC.Evaluate({
     { key = "ada", name = "Ada", choice = "OS" },
     { key = "vet", name = "Vet", choice = "OS" },
-  }, players, 100, false, "none", guild)
-  check(offspec.contested and not offspec.plus and offspec.priority == "OS", "contested off spec is free")
+  }, players, 100, false, "os1", guild)
+  check(offspec.contested and offspec.plus and offspec.priority == "OS", "contested off spec counts")
+  check(offspec.winner and offspec.winner.key == "vet", "off spec is ordered by the off-spec score")
 
   local guest = blank("Gus", false)
   attend(guest, 100, "r100")
@@ -412,7 +445,7 @@ function TGC.SelfTest()
     { key = "ada", name = "Ada", choice = "MS" },
     { key = "gus", name = "Gus", choice = "OS" },
   }, players, 100, false, "r100", guild)
-  check(not side.currentOnly and side.winner.key == "ada", "a guest who is not competing leaves history on")
+  check(side.currentOnly and side.winner.key == "ada", "a guest rolling off spec turns the weekly factor off")
 
   for i = 2, 4 do attend(guest, 100, "g" .. i) end
   local regular = TGC.Evaluate({
@@ -423,7 +456,7 @@ function TGC.SelfTest()
   for _, row in ipairs(regular.rows) do
     if row.key == "gus" then gusRow = row end
   end
-  check(gusRow and gusRow.status == "regular" and not regular.currentOnly, "four raids in the window makes a regular guest")
+  check(gusRow and gusRow.status == "pug" and regular.currentOnly, "a guest stays a guest after four raids")
 
   local winner, still, pending = TGC.PickRolls(even.tied, function(row)
     if row.key == "ada" then return 40 end
@@ -437,7 +470,8 @@ function TGC.SelfTest()
 
   check(TGC.AwardPlus({ priority = "MS", contested = true }, false), "contested main spec counts")
   check(TGC.AwardPlus({ priority = "MS", contested = false }, true), "an officer redirect of a free main spec counts")
-  check(not TGC.AwardPlus({ priority = "OS", contested = true }, true), "off spec never counts")
+  check(TGC.AwardPlus({ priority = "OS", contested = true }, false), "contested off spec counts")
+  check(not TGC.AwardPlus({ priority = "OS", contested = false }, true), "uncontested off spec stays free")
 
   local mia = blank("Mia", true)
   for week = 97, 100 do attend(mia, week, "m" .. week) end
@@ -453,7 +487,7 @@ function TGC.SelfTest()
   local altEval = TGC.Evaluate({ { key = "mia", name = "Mia", choice = "MS" } }, { mia = mia }, 100, false, "none", guild, "alt")
   check(mainEval.rows[1] and math.abs(mainEval.rows[1].rate - 0.25) < 1e-9, "default group rate stays on the player")
   check(altEval.rows[1] and math.abs(altEval.rows[1].rate - 0.5) < 1e-9, "alt group rate uses its own sheet")
-  check(mainEval.rows[1] and altEval.rows[1] and mainEval.rows[1].status == "established" and altEval.rows[1].status == "established", "guild flag stays on the player")
+  check(mainEval.rows[1] and altEval.rows[1] and mainEval.rows[1].status == "new" and altEval.rows[1].status == "new", "guild membership stays on the player")
 
   if TGC.CodecTest then
     local ok, err = TGC.CodecTest()

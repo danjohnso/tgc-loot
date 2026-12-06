@@ -12,7 +12,7 @@ TGC.session = {
 }
 TGC.watch = {
   rows = {},
-  banner = "Alt+click an item to roll it.",
+  banner = "Shift+click a picked-up item, or alt+click one in loot, bags, or chat.",
   tieNames = {},
   active = false,
 }
@@ -71,7 +71,7 @@ function Roll.SetItem(link, slot)
   TGC.watch.tie = false
   TGC.watch.tieNames = {}
   TGC.watch.mine = nil
-  TGC.watch.banner = "Set Tier if this is tier gear, then start the roll."
+  TGC.watch.banner = "Set Tier if this is tier gear, then start the roll. /roll 100 is main spec, /roll 99 is off spec."
   if TGC.UI and TGC.UI.Show then TGC.UI.Show() end
   if TGC.UI and TGC.UI.Refresh then TGC.UI.Refresh() end
 end
@@ -264,12 +264,12 @@ function Roll.Start()
     return
   end
   if not TGC.session.link then
-    TGC.Print("Alt+click an item in the loot window, your bags, or chat.")
+    TGC.Print("Shift+click a picked-up item, or alt+click one in loot, bags, or chat.")
     return
   end
   if TGC.session.active then return end
   if TGC.session.awarded then
-    TGC.Print("That item was already awarded. Alt+click the next one.")
+    TGC.Print("That item was already awarded. Shift+click the next one.")
     return
   end
   if TGC.ChatLocked() then
@@ -302,9 +302,9 @@ function Roll.Start()
   TGC.watch.endsAt = Clock() + seconds
   TGC.watch.rows = {}
   TGC.watch.result = nil
-  TGC.watch.banner = ReservationNote(TGC.session.itemId) .. "Roll is open. Main spec beats off spec."
+  TGC.watch.banner = ReservationNote(TGC.session.itemId) .. "Roll is open. /roll 100 is main spec, /roll 99 is off spec."
   local kind = TGC.session.tier and "tier" or "non-tier"
-  TGC.Announce(string.format("Rolling %s (%s, %d sec). Main spec beats off spec. Lowest score wins.",
+  TGC.Announce(string.format("Rolling %s (%s, %d sec). /roll 100 for main spec, /roll 99 for off spec. Lowest score wins.",
     TGC.session.link, kind, seconds), true)
   local message = string.format("O~%d~%d~%d~%d~%s", TGC.session.id, seconds, TGC.session.tier and 1 or 0,
     TGC.session.itemId or 0, TGC.session.link)
@@ -330,15 +330,37 @@ function Roll.Close()
   TGC.watch.result = result
   TGC.watch.rows = result.rows
   TGC.watch.banner = result.banner
-  TGC.watch.tie = result.tied and #result.tied > 1 or false
-  TGC.session.acceptRolls = TGC.watch.tie
+  local decided = Roll.ResolvedWinner()
+  local scoreTie = result.tied and #result.tied > 1
+  if scoreTie and not decided then
+    local _, still, pending = TGC.PickRolls(result.tied, function(row)
+      local saved = TGC.session.responses[row.key]
+      return saved and saved.roll
+    end)
+    if still and not pending then
+      for _, row in ipairs(still) do
+        local saved = TGC.session.responses[row.key]
+        if saved then saved.roll = nil end
+      end
+      result = Roll.Compute()
+      TGC.watch.result = result
+      TGC.watch.rows = result.rows
+      TGC.watch.banner = ReservationNote(TGC.session.itemId) .. "Those rolls tied. Roll 100 again."
+    end
+  end
+  decided = Roll.ResolvedWinner()
+  TGC.watch.tie = scoreTie and not decided or false
+  TGC.session.acceptRolls = TGC.watch.tie and true or false
+  if decided and scoreTie then
+    TGC.watch.banner = ReservationNote(TGC.session.itemId) .. (decided.name or "") .. " leads on the roll (" .. tostring(decided.roll or "") .. ")."
+  end
   TGC.watch.tieNames = {}
   if TGC.watch.tie then
     for _, row in ipairs(result.tied) do TGC.watch.tieNames[#TGC.watch.tieNames + 1] = row.name end
   end
   if TGC.Comm then TGC.Comm.Queue(string.format("E~%d", TGC.session.id), "roll") end
   Roll.Broadcast()
-  TGC.Announce("Rolls closed for " .. TGC.session.link .. ". " .. result.banner, true)
+  TGC.Announce("Rolls closed for " .. TGC.session.link .. ". " .. (TGC.watch.banner or result.banner), true)
   if TGC.UI and TGC.UI.Refresh then TGC.UI.Refresh() end
   if TGC.UI and TGC.UI.UpdatePopup then TGC.UI.UpdatePopup() end
 end
@@ -360,7 +382,7 @@ function Roll.Reset()
   TGC.watch.active = false
   TGC.watch.closed = false
   TGC.watch.tie = false
-  TGC.watch.banner = "Alt+click an item to roll it."
+  TGC.watch.banner = "Shift+click a picked-up item, or alt+click one in loot, bags, or chat."
   if TGC.UI and TGC.UI.Refresh then TGC.UI.Refresh() end
 end
 
@@ -449,7 +471,13 @@ function Roll.Award(overrideKey, reason, overridden)
     link = TGC.session.link, name = winner.name, key = winner.key,
     slot = TGC.session.lootSlot, itemId = TGC.session.itemId,
   }
-  local plusText = plus and (TGC.session.tier and "+1 tier" or "+1") or "free"
+  if TGC.Loot and TGC.Loot.Assign then TGC.Loot.Assign(TGC.session.link, TGC.session.itemId, winner.name, "awarded") end
+  local plusText = "free"
+  if plus then
+    if spec == "OS" then plusText = "+1 off spec"
+    elseif TGC.session.tier then plusText = "+1 tier"
+    else plusText = "+1" end
+  end
   local how = overridden and ("Officer decision: " .. reason) or (result.contested and "contested" or "uncontested")
   local specText = spec == "MS" and "Main spec" or "Off spec"
   TGC.Announce(string.format("%s -> %s. %s, %s, %s.", TGC.session.link, winner.name, specText, how, plusText), true)
@@ -457,6 +485,14 @@ function Roll.Award(overrideKey, reason, overridden)
   TGC.watch.active = false
   if TGC.UI and TGC.UI.Refresh then TGC.UI.Refresh() end
   if TGC.UI and TGC.UI.UpdatePopup then TGC.UI.UpdatePopup() end
+end
+
+function Roll.Confirm(pick, reason)
+  local winner = Roll.ResolvedWinner()
+  if pick and pick.key and (not winner or winner.key ~= pick.key) then
+    return Roll.Award(pick.name or pick.key, reason, true)
+  end
+  return Roll.Award(nil, nil, false)
 end
 
 function Roll.Skip(reason)
@@ -467,11 +503,19 @@ function Roll.Skip(reason)
   end
   if TGC.session.active then Roll.Close() end
   if not TGC.session.link then return end
-  local text = "Skipped " .. (TGC.ItemNameFromLink(TGC.session.link) ~= "" and TGC.ItemNameFromLink(TGC.session.link) or "item") .. "."
+  local text = "Disenchant " .. (TGC.ItemNameFromLink(TGC.session.link) ~= "" and TGC.ItemNameFromLink(TGC.session.link) or "item") .. "."
   if reason and TGC.Clean(reason, 80) ~= "" then text = text .. " " .. TGC.Clean(reason, 80) end
   local link = TGC.session.link
+  local itemId = TGC.session.itemId
+  local enchanter = TGC.db and TGC.db.roles and TGC.db.roles.enchanter or ""
   if not TGC.Mutate(string.format("N|%d|%s|%s", TGC.Now(), TGC.Clean(TGC.PlayerName(), 48), TGC.Clean(text, 140))) then return end
-  TGC.Announce(link .. " skipped.", true)
+  if TGC.Loot and TGC.Loot.Assign then TGC.Loot.Assign(link, itemId, enchanter, "de") end
+  if enchanter ~= "" then
+    TGC.Announce(link .. " is designated for disenchant. Trade " .. enchanter .. ".", true)
+  else
+    TGC.Announce(link .. " is designated for disenchant.", true)
+    TGC.Print("Set an enchanter in Notes so the item is placed in the trade.")
+  end
   Roll.Reset()
 end
 
@@ -595,13 +639,29 @@ function Roll.OnEnd(text, sender)
 end
 
 function Roll.OnSystem(text)
-  if not TGC.IsRaidLeader() or not TGC.session.acceptRolls then return end
+  if not TGC.IsRaidLeader() then return end
   if TGC.Secret(text) or type(text) ~= "string" then return end
   local roller, amount, low, high = text:match(Roll.Pattern())
   amount, low, high = tonumber(amount), tonumber(low), tonumber(high)
-  if not roller or low ~= 1 or high ~= 100 then return end
+  if not roller or not amount or low ~= 1 or (high ~= 100 and high ~= 99) then return end
   local member, unclear = TGC.ResolveMember(roller)
   if unclear or not member then return end
+  -- (1-100) is /roll or /roll 100, main spec. (1-99) is /roll 99, off spec. The amount is only the tiebreak.
+  if TGC.session.active then
+    local choice = high == 99 and "OS" or "MS"
+    local response = TGC.session.responses[member.key]
+    if not response then
+      Roll.Remember(member.key, member.name, member.class, choice, false)
+      response = TGC.session.responses[member.key]
+    end
+    if response then
+      response.choice = choice
+      response.roll = amount
+      Roll.Publish()
+    end
+    return
+  end
+  if not TGC.session.acceptRolls or high ~= 100 then return end
   local response = TGC.session.responses[member.key]
   if not response or response.roll then return end
   local inTie = false

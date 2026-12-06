@@ -121,6 +121,26 @@ function TGC.ItemID(link)
   return tonumber(link:match("|Hitem:(%d+)")) or tonumber(link)
 end
 
+-- Item links and bare ids both count. A pasted link wins over unrelated numbers in the text.
+function TGC.ParseIds(text)
+  local ids, seen = {}, {}
+  local function add(number)
+    number = tonumber(number)
+    if number and number > 0 and not seen[number] then
+      seen[number] = true
+      ids[#ids + 1] = number
+    end
+  end
+  text = type(text) == "string" and text or ""
+  if text:find("item:", 1, true) then
+    for id in text:gmatch("item:(%d+)") do add(id) end
+  else
+    for id in text:gmatch("%d+") do add(id) end
+  end
+  table.sort(ids)
+  return ids
+end
+
 function TGC.ItemNameFromLink(link)
   if type(link) ~= "string" then return "" end
   return link:match("%[(.-)%]") or ""
@@ -235,6 +255,15 @@ function TGC.IsOfficer()
   return rankIndex <= maxRank
 end
 
+function TGC.IsGuildMaster()
+  if TGC._guildMaster ~= nil then return TGC._guildMaster end
+  if IsGuildLeader and IsGuildLeader() then return true end
+  if not GetGuildInfo then return false end
+  local ok, _, _, rankIndex = pcall(GetGuildInfo, "player")
+  if not ok or type(rankIndex) ~= "number" or TGC.Secret(rankIndex) then return false end
+  return rankIndex == 0
+end
+
 function TGC.CanMutate()
   if not TGC.db then return false, "Loot data is still loading." end
   if TGC.InGroup() then
@@ -275,20 +304,21 @@ function TGC.RefreshRoster()
 end
 
 function TGC.ReadRoster()
-  TGC.roster = {}
   if not IsInGuild or not IsInGuild() then
+    TGC.roster = {}
     TGC.rosterLoaded = true
     return
   end
   if not GetNumGuildMembers or not GetGuildRosterInfo then return end
   local ok, count = pcall(GetNumGuildMembers)
-  if not ok or type(count) ~= "number" or TGC.Secret(count) then return end
+  if not ok or type(count) ~= "number" or TGC.Secret(count) or count < 1 then return end
+  local nextRoster = {}
   for index = 1, count do
     local fine, name, _, rankIndex, _, _, _, _, _, _, _, classFile = pcall(GetGuildRosterInfo, index)
     if fine and type(name) == "string" and not TGC.Secret(name) then
       local key = TGC.Key(name)
       if key then
-        TGC.roster[key] = {
+        nextRoster[key] = {
           name = (name:gsub("%-.*$", "")),
           rankIndex = tonumber(rankIndex) or 99,
           class = type(classFile) == "string" and not TGC.Secret(classFile) and classFile or nil,
@@ -296,6 +326,8 @@ function TGC.ReadRoster()
       end
     end
   end
+  if next(nextRoster) == nil then return end
+  TGC.roster = nextRoster
   TGC.rosterLoaded = true
   if TGC.deferred then
     local waiting = TGC.deferred
@@ -340,11 +372,63 @@ function TGC.SenderIsOfficer(sender)
   return info.rankIndex <= maxRank
 end
 
+function TGC.SenderIsGuildMaster(sender)
+  if TGC.SamePlayer(sender, TGC.PlayerName()) then return TGC.IsGuildMaster() end
+  local info = TGC.LookupRoster(sender)
+  return info ~= nil and info.rankIndex == 0
+end
+
 function TGC.PlayerIsGuild(key, player)
-  -- A stored true or false is an attendance or officer decision and wins over the live roster.
+  -- A loaded roster hit wins. An empty roster query used to store guest, and that flag must not outlive the real roster.
+  if TGC.rosterLoaded and TGC.LookupRoster(key or (player and player.name)) then return true end
   if player and player.guild ~= nil then return player.guild and true or false end
-  if TGC.rosterLoaded then return TGC.LookupRoster(key or (player and player.name)) ~= nil end
   return false
+end
+
+function TGC.CleanRoles(roles)
+  roles = type(roles) == "table" and roles or {}
+  local bank = {}
+  if type(roles.bankItems) == "table" then
+    for id, on in pairs(roles.bankItems) do
+      local number = tonumber(id)
+      if on and number then bank[number] = true end
+    end
+  end
+  local mules, seen = {}, {}
+  for _, mule in ipairs(type(roles.mules) == "table" and roles.mules or {}) do
+    if type(mule) == "table" then
+      local name = TGC.Clean(mule.name or "", 48)
+      local key = TGC.Key(name)
+      if key and not seen[key] then
+        seen[key] = true
+        local items = {}
+        if type(mule.items) == "table" then
+          for id, on in pairs(mule.items) do
+            local number = tonumber(id)
+            if on and number then items[number] = true end
+          end
+        end
+        local quality = math.floor(tonumber(mule.quality) or 0)
+        if quality < 0 then quality = 0 end
+        if quality > 5 then quality = 5 end
+        mules[#mules + 1] = { name = name, quality = quality, items = items }
+      end
+    end
+  end
+  table.sort(mules, function(a, b) return a.name < b.name end)
+  return {
+    enchanter = TGC.Clean(roles.enchanter or "", 48),
+    banker = TGC.Clean(roles.banker or "", 48),
+    bankItems = bank,
+    mules = mules,
+  }
+end
+
+local function SameIdMap(left, right)
+  left, right = left or {}, right or {}
+  for id in pairs(left) do if not right[id] then return false end end
+  for id in pairs(right) do if not left[id] then return false end end
+  return true
 end
 
 function TGC.Sanitize(db, guild)
@@ -359,6 +443,7 @@ function TGC.Sanitize(db, guild)
   db.settings.resetDay = tonumber(db.settings.resetDay) or 2
   db.settings.resetHour = tonumber(db.settings.resetHour) or 15
   db.settings.officerMax = tonumber(db.settings.officerMax) or 1
+  db.roles = TGC.CleanRoles(db.roles)
   db.lockout = type(db.lockout) == "table" and db.lockout or { id = "", label = "", week = 0, started = 0 }
   db.tierItems = type(db.tierItems) == "table" and db.tierItems or {}
   db.players = type(db.players) == "table" and db.players or {}
@@ -485,15 +570,17 @@ function TGC.OpenSheet(player, group)
 end
 
 function TGC.RecomputeCurrent(player, lockoutId)
-  local tier, other = 0, 0
+  local tier, other, os = 0, 0, 0
   if lockoutId and lockoutId ~= "" then
     for _, win in ipairs(player.wins) do
       if win.plus and win.lockout == lockoutId then
-        if win.tier then tier = tier + 1 else other = other + 1 end
+        if win.spec == "OS" then os = os + 1
+        elseif win.tier then tier = tier + 1
+        else other = other + 1 end
       end
     end
   end
-  player.current = { lockout = lockoutId or "", tier = tier, other = other }
+  player.current = { lockout = lockoutId or "", tier = tier, other = other, os = os }
 end
 
 local function PruneSheet(sheet, keep)
@@ -517,7 +604,8 @@ end
 
 function TGC.Prune(db, weekNow)
   if not db or not weekNow or weekNow <= 0 then return end
-  local keep = weekNow - 8
+  -- The score window is week > now - 6. Keeping now - 8 left two weeks the score no longer reads.
+  local keep = weekNow - (TGC.WINDOW or 6)
   for _, player in pairs(db.players) do
     if type(player) == "table" then
       PruneSheet(player, keep)
@@ -527,6 +615,24 @@ function TGC.Prune(db, weekNow)
     end
   end
   while #db.log > 60 do table.remove(db.log, 1) end
+end
+
+-- View-only clients drop old weeks locally. An officer publishes one new revision when the record actually shrank.
+function TGC.PruneIfStale()
+  local db = TGC.db
+  if not db then return false end
+  local week = TGC.CurrentWeek()
+  if not week or week <= 0 then return false end
+  local before = TGC.ContentSum(db)
+  TGC.Prune(db, week)
+  if TGC.ContentSum(db) == before then return false end
+  if not TGC.CanMutate() then return true end
+  db.rev = (db.rev or 0) + 1
+  db.updated = TGC.Now()
+  db.writer = TGC.PlayerName() or db.writer or ""
+  if TGC.Comm and TGC.Comm.SendSnapshot then TGC.Comm.SendSnapshot() end
+  if TGC.UI and TGC.UI.Refresh then TGC.UI.Refresh() end
+  return true
 end
 
 local function PushWeek(player, week)
@@ -597,10 +703,18 @@ function TGC.ApplyLine(line)
         local bits = TGC.Split(packed, "^")
         local player = TGC.Ensure(bits[2], bits[3])
         if player then
-          local guilded = bits[1] == "g"
-          if player.guild ~= guilded then
-            player.guild = guilded
-            changed = true
+          local flag = bits[1]
+          local onRoster = TGC.rosterLoaded and TGC.LookupRoster(bits[2])
+          if flag == "g" or (flag == "p" and onRoster) then
+            if player.guild ~= true then
+              player.guild = true
+              changed = true
+            end
+          elseif flag == "p" and TGC.rosterLoaded then
+            if player.guild ~= false then
+              player.guild = false
+              changed = true
+            end
           end
           if (player.joined or 0) == 0 then
             player.joined = stamp
@@ -865,6 +979,55 @@ function TGC.ApplyLine(line)
     return true
   end
 
+  if op == "Y" or op == "J" or op == "M" then
+    db.roles = TGC.CleanRoles(db.roles)
+  end
+
+  if op == "Y" then
+    local fields = TGC.Split(rest, "|")
+    local enchanter = TGC.Clean(fields[1], 48)
+    local banker = TGC.Clean(fields[2], 48)
+    if db.roles.enchanter == enchanter and db.roles.banker == banker then return false end
+    db.roles.enchanter = enchanter
+    db.roles.banker = banker
+    return true
+  end
+
+  if op == "J" then
+    local items = {}
+    for _, id in ipairs(TGC.ParseIds(rest)) do items[id] = true end
+    if SameIdMap(db.roles.bankItems, items) then return false end
+    db.roles.bankItems = items
+    return true
+  end
+
+  if op == "M" then
+    local fields = TGC.Split(rest, "|")
+    local name = TGC.Clean(fields[1], 48)
+    local key = TGC.Key(name)
+    if not key then return false end
+    local index
+    for muleIndex, mule in ipairs(db.roles.mules) do
+      if TGC.Key(mule.name) == key then index = muleIndex break end
+    end
+    if (fields[2] == nil or fields[2] == "") and (fields[3] == nil or fields[3] == "") then
+      if not index then return false end
+      table.remove(db.roles.mules, index)
+      return true
+    end
+    local quality = math.floor(TGC.Num(fields[2]))
+    if quality < 0 then quality = 0 end
+    if quality > 5 then quality = 5 end
+    local items = {}
+    for _, id in ipairs(TGC.ParseIds(fields[3] or "")) do items[id] = true end
+    local current = index and db.roles.mules[index]
+    if current and current.name == name and current.quality == quality and SameIdMap(current.items, items) then return false end
+    local mule = { name = name, quality = quality, items = items }
+    if index then db.roles.mules[index] = mule else db.roles.mules[#db.roles.mules + 1] = mule end
+    table.sort(db.roles.mules, function(a, b) return a.name < b.name end)
+    return true
+  end
+
   if op == "N" then
     local fields = TGC.Split(rest, "|")
     local text = TGC.Clean(fields[3], 160)
@@ -910,9 +1073,10 @@ local function OnThisRun(player, lockId, group)
 end
 
 local function GuildBit(name, player)
-  if player and player.guild ~= nil then return player.guild and "g" or "p" end
   local key = TGC.Key(name)
-  if key and TGC.roster and TGC.roster[key] then return "g" end
+  if TGC.rosterLoaded and key and TGC.LookupRoster(key) then return "g" end
+  if player and player.guild ~= nil then return player.guild and "g" or "p" end
+  if not TGC.rosterLoaded then return "u" end
   return "p"
 end
 
@@ -966,9 +1130,10 @@ function TGC.AttendanceDraft()
     local full = TGC.ValidFullName(member.name)
     local key = full and TGC.Key(full) or nil
     local player = key and TGC.db and TGC.db.players[key]
-    local guild = false
-    if player and player.guild ~= nil then guild = player.guild and true or false
-    elseif key and TGC.roster and TGC.roster[key] then guild = true end
+    local guild = nil
+    if TGC.rosterLoaded and key and TGC.LookupRoster(key) then guild = true
+    elseif player and player.guild ~= nil then guild = player.guild and true or false
+    elseif TGC.rosterLoaded then guild = false end
     rows[#rows + 1] = {
       unit = member.name,
       name = full or "",
@@ -1159,6 +1324,10 @@ function TGC.ShouldOfferTrack()
   if not TGC.InGroup() then return false end
   if not TGC.IsRaidLeader() then return false end
   if not TGC.IsOfficer() then return false end
+  -- A missing loot-method API still prompts. A known non-master method does not.
+  if TGC.Loot and TGC.Loot.Method then
+    if TGC.Loot.Method() == false then return false end
+  end
   return true
 end
 
@@ -1256,6 +1425,55 @@ function TGC.SaveSettings(seconds, day, hour, officerMax)
     math.floor(tonumber(officerMax) or 1)))
 end
 
+function TGC.SaveRoles(enchanter, banker)
+  return TGC.Mutate("Y|" .. TGC.Clean(enchanter, 48) .. "|" .. TGC.Clean(banker, 48))
+end
+
+function TGC.SaveBankItems(text)
+  local ids = TGC.ParseIds(text)
+  local packed = {}
+  for _, id in ipairs(ids) do packed[#packed + 1] = tostring(id) end
+  return TGC.Mutate("J|" .. table.concat(packed, ","))
+end
+
+function TGC.SaveMule(name, quality, text)
+  name = TGC.Clean(name, 48)
+  if name == "" then
+    TGC.Print("Name the pack mule.")
+    return false
+  end
+  quality = math.floor(tonumber(quality) or 0)
+  if quality < 0 then quality = 0 end
+  if quality > 5 then quality = 5 end
+  local packed = {}
+  for _, id in ipairs(TGC.ParseIds(text)) do packed[#packed + 1] = tostring(id) end
+  return TGC.Mutate(string.format("M|%s|%d|%s", name, quality, table.concat(packed, ",")))
+end
+
+function TGC.RemoveMule(name)
+  name = TGC.Clean(name, 48)
+  if name == "" then return false end
+  return TGC.Mutate("M|" .. name)
+end
+
+function TGC.RoleSummary()
+  local roles = TGC.db and TGC.db.roles or {}
+  local parts = {}
+  if (roles.enchanter or "") ~= "" then parts[#parts + 1] = "Enchanter " .. roles.enchanter end
+  if (roles.banker or "") ~= "" then parts[#parts + 1] = "Banker " .. roles.banker end
+  for _, mule in ipairs(roles.mules or {}) do
+    local bits = mule.name or ""
+    if (mule.quality or 0) > 0 then bits = bits .. " quality " .. mule.quality end
+    local ids = {}
+    for id in pairs(mule.items or {}) do ids[#ids + 1] = tostring(id) end
+    table.sort(ids, function(a, b) return tonumber(a) < tonumber(b) end)
+    if #ids > 0 then bits = bits .. " items " .. table.concat(ids, ",") end
+    parts[#parts + 1] = bits
+  end
+  if #parts == 0 then return "No enchanter, banker, or pack mule set." end
+  return table.concat(parts, ". ") .. "."
+end
+
 function TGC.SetGuildFlag(name, isGuild)
   return TGC.Mutate("F|" .. TGC.Clean(name, 48) .. "|" .. (isGuild and "1" or "0"))
 end
@@ -1329,7 +1547,7 @@ function TGC.Detail(row)
   local status = TGC.StatusName(row.status or row.statusLetter)
   local how = ""
   if row.currentOnly then
-    how = " History is off because a guest is in this contest."
+    how = " History is off because a guest is rolling."
   elseif row.status == "new" or row.statusLetter == "N" then
     how = string.format(" New member uses average %s or personal %s, whichever is higher.",
       TGC.FormatScore(row.guildAvg), TGC.FormatScore(row.personal))
@@ -1347,26 +1565,40 @@ function TGC.RosterRows()
   local isGuild = function(key, player) return TGC.PlayerIsGuild(key, player) end
   local tierAvg = TGC.GuildAverage(TGC.db.players, weekNow, true, isGuild, group)
   local otherAvg = TGC.GuildAverage(TGC.db.players, weekNow, false, isGuild, group)
+  local osAvg = TGC.GuildAverage(TGC.db.players, weekNow, "OS", isGuild, group)
   local rows, seen = {}, {}
   local function add(key, player, name, class)
     if not key or seen[key] then return end
     seen[key] = true
     player = player or { name = name, class = class, spec = "", weeks = {}, wins = {}, raids = {}, current = {} }
     local sheet = ReadSheet(player, group) or player
+    local inGuild = isGuild(key, player) and true or false
     local weeks, tierWins, tierPersonal, raids = TGC.TrackStats(sheet, weekNow, true)
     local _, otherWins, otherPersonal = TGC.TrackStats(sheet, weekNow, false)
-    local status = TGC.MemberStatus(weeks, isGuild(key, player), raids)
-    local tierRate = TGC.EffectiveRate(status, tierPersonal, tierAvg)
-    local otherRate = TGC.EffectiveRate(status, otherPersonal, otherAvg)
+    local _, osWins, osPersonal = TGC.TrackStats(sheet, weekNow, "OS")
+    local function rateStatus(personal, average)
+      if not inGuild then return "pug" end
+      if (personal or 0) > (average or 0) then return "established" end
+      return "new"
+    end
+    local tierRate = TGC.EffectiveRate(rateStatus(tierPersonal, tierAvg), tierPersonal, tierAvg)
+    local otherRate = TGC.EffectiveRate(rateStatus(otherPersonal, otherAvg), otherPersonal, otherAvg)
+    local osRate = TGC.EffectiveRate(rateStatus(osPersonal, osAvg), osPersonal, osAvg)
+    local own = rateStatus(tierPersonal, tierAvg) == "established"
+      or rateStatus(otherPersonal, otherAvg) == "established"
+      or rateStatus(osPersonal, osAvg) == "established"
+    local status = TGC.MemberStatus(inGuild, own)
     rows[#rows + 1] = {
       key = key, name = player.name or name, class = player.class or class, spec = player.spec or "",
-      status = status, weeks = weeks, raids = raids, guild = isGuild(key, player),
-      tierWins = tierWins, otherWins = otherWins,
-      tierRate = tierRate, otherRate = otherRate,
+      status = status, weeks = weeks, raids = raids, guild = inGuild,
+      tierWins = tierWins, otherWins = otherWins, osWins = osWins,
+      tierRate = tierRate, otherRate = otherRate, osRate = osRate,
       tierCurrent = TGC.PlayerCurrent(sheet, lock, true),
       otherCurrent = TGC.PlayerCurrent(sheet, lock, false),
+      osCurrent = TGC.PlayerCurrent(sheet, lock, "OS"),
       tierScore = TGC.ScoreOf(TGC.PlayerCurrent(sheet, lock, true), tierRate, false),
       otherScore = TGC.ScoreOf(TGC.PlayerCurrent(sheet, lock, false), otherRate, false),
+      osScore = TGC.ScoreOf(TGC.PlayerCurrent(sheet, lock, "OS"), osRate, false),
       guildAvg = otherAvg, personal = otherPersonal, wins = otherWins,
     }
   end
@@ -1412,6 +1644,15 @@ function TGC.AcceptSnapshot(db, sender)
   if db.rev < (TGC.db.rev or 0) then return end
   if db.rev == (TGC.db.rev or 0) then
     if TGC.ContentSum(db) ~= TGC.ContentSum(TGC.db) then
+      -- Guild master beats an officer when both copies claim the same revision.
+      if TGC.SenderIsGuildMaster(sender) and not TGC.IsGuildMaster() then
+        if TGC.db.guild ~= "" then db.guild = TGC.db.guild end
+        TGC.sessionDirty = false
+        TGC.pendingSnapshot = nil
+        TGC.InstallDB(db)
+        TGC.Print("Loot record replaced with the guild master's copy (revision " .. db.rev .. ").")
+        return
+      end
       TGC.Print(TGC.ShortName(sender) .. " also has revision " .. db.rev .. ", but the contents differ.")
     end
     return
@@ -1461,7 +1702,7 @@ function TGC.LogicTest()
   local bea = TGC.db.players[TGC.Key("Bea")]
   local gus = TGC.db.players[TGC.Key("Gus")]
   if not ada or not ada.guild or #ada.weeks ~= 4 then return false, "ada weeks " .. tostring(ada and #ada.weeks) end
-  if not bea or not bea.guild or not gus or gus.guild then return false, "guild flags" end
+  if not bea or not bea.guild or not gus or gus.guild ~= nil then return false, "guild flags" end
   if not apply("W|Ada|WARRIOR|123|0|MS|1|97|11|old1|1||Bone") then return false, "win" end
   if not apply("W|Ada|WARRIOR|456|1|MS|1|100|12|lock1|2||Tier") then return false, "tier win" end
   if ada.current.tier ~= 1 or ada.current.other ~= 0 or ada.current.lockout ~= "lock1" then
@@ -1556,15 +1797,318 @@ function TGC.LogicTest()
   if not sawDefault or sawAlt then return false, "default history" end
   if not apply("V|Ada|5|wrong group") then return false, "void alt" end
   if #TGC.Sheet(ada, "alt").wins ~= 0 or #ada.wins ~= 2 then return false, "void hit the alt sheet" end
+  if not apply("W|Gus|MAGE|321|1|OS|1|100|14|lock1|9||Off") then return false, "os win" end
+  if gus.current.os ~= 1 or (gus.current.tier or 0) ~= 0 or (gus.current.other or 0) ~= 0 then return false, "os current" end
   local copied = TGC.Decode(TGC.Encode(TGC.db))
   if not copied or copied.group ~= "default" or not copied.lockouts.alt or copied.lockouts.alt.id ~= "alt1" then return false, "group round-trip" end
   local copiedAda = copied.players[TGC.Key("Ada")]
   if not copiedAda or #copiedAda.wins ~= 2 or #TGC.Sheet(copiedAda, "alt").wins ~= 0 then return false, "sheet round-trip" end
+  local copiedGus = copied.players[TGC.Key("Gus")]
+  if not copiedGus or not copiedGus.current or copiedGus.current.os ~= 1 then return false, "os round-trip" end
   if apply("E|Dan|WARRIOR|1") then return false, "short add rejected" end
   if not apply("E|Dan Johnson|WARRIOR|1") then return false, "add player" end
   local dan = TGC.db.players[TGC.Key("Dan Johnson")]
   if not dan or dan.guild ~= true or dan.name ~= "Dan Johnson" then return false, "added guild" end
   if apply("E|Dan Johnson|WARRIOR|1") then return false, "repeat add" end
+  TGC.rosterLoaded = true
+  TGC.roster = { [TGC.Key("Zed Quinn")] = { name = "Zed Quinn", rankIndex = 2 } }
+  if not TGC.PlayerIsGuild(TGC.Key("Zed Quinn"), { guild = false, name = "Zed Quinn" }) then return false, "roster repairs guest flag" end
+  if not apply("A|100|lock1|16|p^Zed Quinn^WARRIOR") then return false, "p on roster" end
+  local zed = TGC.db.players[TGC.Key("Zed Quinn")]
+  if not zed or zed.guild ~= true then return false, "p yielded to roster" end
+  if not apply("A|100|lock1|17|p^Nia Quinn^MAGE") then return false, "p off roster" end
+  local nia = TGC.db.players[TGC.Key("Nia Quinn")]
+  if not nia or nia.guild ~= false then return false, "searched roster stores a guest" end
+  TGC.rosterLoaded = false
+  if not apply("A|100|lock1|18|u^Uma Quinn^WARRIOR") then return false, "unknown attend" end
+  local uma = TGC.db.players[TGC.Key("Uma Quinn")]
+  if not uma or uma.guild ~= nil or #uma.weeks < 1 then return false, "unknown attend left guild open" end
+  local kept = { keep = { name = "Keep" } }
+  TGC.roster = kept
+  TGC.rosterLoaded = false
+  local prevGuild, prevNum, prevInfo = IsInGuild, GetNumGuildMembers, GetGuildRosterInfo
+  IsInGuild = function() return true end
+  GetNumGuildMembers = function() return 0 end
+  GetGuildRosterInfo = function() end
+  TGC.ReadRoster()
+  if TGC.rosterLoaded or TGC.roster.keep == nil then
+    IsInGuild, GetNumGuildMembers, GetGuildRosterInfo = prevGuild, prevNum, prevInfo
+    return false, "empty roster marked loaded"
+  end
+  GetNumGuildMembers = function() return 1 end
+  GetGuildRosterInfo = function()
+    return "Zed Quinn", "", 2, 60, "Warrior", "", "", "", 1, "", "WARRIOR"
+  end
+  TGC.ReadRoster()
+  IsInGuild, GetNumGuildMembers, GetGuildRosterInfo = prevGuild, prevNum, prevInfo
+  if not TGC.rosterLoaded or not TGC.roster[TGC.Key("Zed Quinn")] then return false, "roster loaded" end
+  local wasOfficer = TGC._officer
+  TGC._officer = true
+  local comm = TGC.Comm
+  local oldRev, oldAt = comm.lastServeRev, comm.lastServeAt
+  comm.lastServeRev = nil
+  comm.lastServeAt = nil
+  comm.sawSnapshotRev = TGC.db.rev
+  if not comm.ShouldServe() then
+    TGC._officer = wasOfficer
+    comm.lastServeRev, comm.lastServeAt = oldRev, oldAt
+    return false, "serve behind"
+  end
+  comm.lastServeRev = TGC.db.rev
+  comm.lastServeAt = GetTime and GetTime() or 0
+  local throttled = comm.ShouldServe()
+  comm.lastServeRev, comm.lastServeAt, comm.sawSnapshotRev = oldRev, oldAt, nil
+  TGC._officer = wasOfficer
+  if throttled then return false, "serve throttle" end
+  local savedRoster = TGC.GroupRoster
+  local savedCandidate = GetMasterLootCandidate
+  TGC.GroupRoster = function()
+    return {
+      { name = "Ada Wren", key = TGC.Key("Ada Wren"), unit = "raid1" },
+      { name = "Ada Stone", key = TGC.Key("Ada Stone"), unit = "raid2" },
+    }
+  end
+  GetMasterLootCandidate = function(_, index)
+    if index == 1 then return "Ada" end
+    if index == 2 then return "Ada" end
+  end
+  local handed = TGC.Loot.Candidate(1, "Ada Wren")
+  GetMasterLootCandidate = function(_, index)
+    if index == 2 then return "Ada Wren" end
+    if index == 1 then return "Ada Stone" end
+  end
+  local exact = TGC.Loot.Candidate(1, "Ada Wren")
+  GetMasterLootCandidate = function(_, index)
+    if index == 1 then return "Bea" end
+  end
+  local only = TGC.Loot.Candidate(1, "Bea Quinn")
+  TGC.GroupRoster = savedRoster
+  GetMasterLootCandidate = savedCandidate
+  if handed then return false, "ambiguous candidate " .. tostring(handed) end
+  if exact ~= 2 then return false, "exact candidate " .. tostring(exact) end
+  if only ~= 1 then return false, "unique first name " .. tostring(only) end
+  if not apply("Y|Ivy Moss|Ned Bank") then return false, "roles" end
+  if TGC.db.roles.enchanter ~= "Ivy Moss" or TGC.db.roles.banker ~= "Ned Bank" then return false, "role names" end
+  if apply("Y|Ivy Moss|Ned Bank") then return false, "role no-op" end
+  if not apply("J|12345,67") then return false, "bank items" end
+  if not TGC.db.roles.bankItems[12345] or not TGC.db.roles.bankItems[67] then return false, "bank ids" end
+  if not apply("M|Pat Mule|0|99") then return false, "mule" end
+  local route, who = TGC.Loot.Route(99, 4)
+  if route ~= "mule" or who ~= "Pat Mule" then return false, "mule item" end
+  route, who = TGC.Loot.Route(12345, 4)
+  if route ~= "bank" or who ~= "Ned Bank" then return false, "bank route" end
+  route, who = TGC.Loot.Route(5, 2)
+  if route ~= "de" or who ~= "Ivy Moss" then return false, "green route" end
+  route = TGC.Loot.Route(5, 4)
+  if route ~= nil then return false, "unrouted epic" end
+  if not apply("M|Quin Mule|3|") then return false, "quality mule" end
+  route, who = TGC.Loot.Route(8, 3)
+  if route ~= "mule" or who ~= "Quin Mule" then return false, "quality route" end
+  if not apply("M|Pat Mule") then return false, "remove mule" end
+  if #(TGC.db.roles.mules or {}) ~= 1 or TGC.db.roles.mules[1].name ~= "Quin Mule" then return false, "mule removed" end
+  local quiet = TGC.Print
+  TGC.Print = function() end
+  local lootLink = "|cffffffff|Hitem:555:0:0:0:0:0:0:0|h[Green Sword]|h|r"
+  local parsed = TGC.Loot.ParseSelfLoot("You receive loot: " .. lootLink .. ".")
+  if not parsed or not parsed:find("item:555", 1, true) then return false, "self loot" end
+  if TGC.Loot.ParseSelfLoot("Ada Wren receives loot: " .. lootLink .. ".") then return false, "other loot" end
+  local held = TGC.Loot.Remember(lootLink, 2)
+  if not held or held.route ~= "de" or held.who ~= "Ivy Moss" or held.tradeUntil ~= held.lootedAt + 7200 then return false, "held green" end
+  local sorted = TGC.SortRows({
+    { name = "Bea", competing = true, score = 1, roll = 10, choice = "MS" },
+    { name = "Ada", competing = true, score = 1, roll = 90, choice = "MS" },
+  })
+  if sorted[1].name ~= "Ada" then return false, "roll sort" end
+  local scratch = TGC.Decode(TGC.Encode(TGC.db))
+  local scratchAda = scratch.players[TGC.Key("Ada")]
+  scratchAda.weeks[#scratchAda.weeks + 1] = 94
+  scratchAda.weeks[#scratchAda.weeks + 1] = 95
+  scratchAda.wins[#scratchAda.wins + 1] = { w = 94, tier = false, item = 1, t = 1, lockout = "old", spec = "MS", plus = true, n = 50, reason = "", itemName = "Old" }
+  scratchAda.wins[#scratchAda.wins + 1] = { w = 95, tier = false, item = 2, t = 2, lockout = "old", spec = "MS", plus = true, n = 51, reason = "", itemName = "Keep" }
+  TGC.Prune(scratch, 100)
+  local has94, has95, win94, win95 = false, false, false, false
+  for _, week in ipairs(scratchAda.weeks) do
+    if week == 94 then has94 = true elseif week == 95 then has95 = true end
+  end
+  for _, win in ipairs(scratchAda.wins) do
+    if win.w == 94 then win94 = true elseif win.w == 95 then win95 = true end
+  end
+  if has94 or win94 or not has95 or not win95 then return false, "prune window" end
+  local weekNow = TGC.WeekId(TGC._now, 2, 15)
+  local fresh = TGC.NewDB("Test Guild")
+  fresh.rev = 2
+  fresh.players[TGC.Key("Ada Wren")] = {
+    name = "Ada Wren", class = "WARRIOR", spec = "", guild = true, joined = 1,
+    weeks = { weekNow - 6, weekNow - 5 }, raids = {}, wins = {},
+    current = { lockout = "", tier = 0, other = 0 },
+  }
+  local savedForPrune = TGC.db
+  TGC.db = fresh
+  local wasGroup, wasLeader, wasGM = TGC._group, TGC._leader, TGC._guildMaster
+  TGC._group = false
+  TGC._officer = true
+  TGC._guildMaster = false
+  local sent = 0
+  local oldSend = TGC.Comm.SendSnapshot
+  TGC.Comm.SendSnapshot = function() sent = sent + 1 end
+  local pruned = TGC.PruneIfStale()
+  local prunedRev = TGC.db.rev
+  local sawOld, sawNew = false, false
+  for _, week in ipairs(TGC.db.players[TGC.Key("Ada Wren")].weeks) do
+    if week == weekNow - 6 then sawOld = true end
+    if week == weekNow - 5 then sawNew = true end
+  end
+  TGC.Comm.SendSnapshot = oldSend
+  TGC.db = savedForPrune
+  TGC._group, TGC._leader, TGC._guildMaster = wasGroup, wasLeader, wasGM
+  if not pruned or prunedRev ~= 3 or sent ~= 1 or sawOld or not sawNew then
+    TGC.Print = quiet
+    return false, "login prune"
+  end
+  TGC.rosterLoaded = true
+  TGC.roster[TGC.Key("Guild Master")] = { name = "Guild Master", rankIndex = 0 }
+  TGC.roster[TGC.Key("Off Icer")] = { name = "Off Icer", rankIndex = 1 }
+  local foreign = TGC.Decode(TGC.Encode(TGC.db))
+  foreign.settings.seconds = 77
+  TGC._guildMaster = false
+  TGC._officer = true
+  TGC.AcceptSnapshot(foreign, "Guild Master")
+  if TGC.db.settings.seconds ~= 77 then
+    TGC.Print = quiet
+    return false, "gm snapshot"
+  end
+  local officerCopy = TGC.Decode(TGC.Encode(TGC.db))
+  officerCopy.settings.seconds = 11
+  TGC.AcceptSnapshot(officerCopy, "Off Icer")
+  if TGC.db.settings.seconds ~= 77 then
+    TGC.Print = quiet
+    return false, "officer mismatch"
+  end
+  local savedGroupRoster = TGC.GroupRoster
+  TGC.GroupRoster = function() return {} end
+  TGC._group = true
+  TGC._leader = false
+  local nextRev = (TGC.db.rev or 0) + 1
+  TGC.Comm.OnDelta("D~" .. nextRev .. "~G|45|2|15|1", "Guild Master")
+  if TGC.db.settings.seconds ~= 45 or TGC.db.rev ~= nextRev then
+    TGC.Print = quiet
+    return false, "gm delta"
+  end
+  TGC.Comm.OnDelta("D~" .. (nextRev + 1) .. "~G|50|2|15|1", "Off Icer")
+  if TGC.db.settings.seconds ~= 45 then
+    TGC.Print = quiet
+    return false, "officer delta"
+  end
+  local queued = {}
+  local oldQueue = TGC.Comm.Queue
+  TGC.Comm.Queue = function(message) queued[#queued + 1] = message end
+  TGC.Comm.asked = nil
+  TGC._guildMaster = false
+  TGC.Comm.OnHello(string.format("H~%d~1~0", TGC.db.rev), "Guild Master")
+  local asked = false
+  for _, message in ipairs(queued) do
+    if message:match("^N~") then asked = true end
+  end
+  if not asked then
+    TGC.Comm.Queue = oldQueue
+    TGC.Print = quiet
+    return false, "gm hello"
+  end
+  queued = {}
+  TGC.Comm.asked = nil
+  TGC.Comm.OnHello(string.format("H~%d~1~1", TGC.db.rev), "Off Icer")
+  for _, message in ipairs(queued) do
+    if message:match("^N~") or message:match("^K~") then
+      TGC.Comm.Queue = oldQueue
+      TGC.Print = quiet
+      return false, "officer hello"
+    end
+  end
+  queued = {}
+  TGC._guildMaster = true
+  TGC.Comm.serveTimer = nil
+  TGC.Comm.lastServeRev = nil
+  TGC.Comm.lastServeAt = nil
+  TGC.Comm.OnNeed("N~" .. tostring(TGC.db.rev), "Off Icer")
+  local served = false
+  for _, message in ipairs(queued) do
+    if message:match("^K~") then served = true end
+  end
+  TGC.Comm.Queue = oldQueue
+  TGC.Print = quiet
+  TGC._group, TGC._leader, TGC._guildMaster, TGC._officer = wasGroup, wasLeader, wasGM, nil
+  if not served then return false, "gm need" end
+  TGC.GroupRoster = savedGroupRoster
+  local savedRollRoster = TGC.GroupRoster
+  TGC.GroupRoster = function()
+    return { { name = "Ada Wren", key = TGC.Key("Ada Wren"), class = "WARRIOR" } }
+  end
+  TGC._leader = true
+  TGC.session.active = true
+  TGC.session.acceptRolls = false
+  TGC.session.responses = {}
+  TGC.session.id = 1
+  TGC.watch.id = 1
+  TGC.Roll.OnSystem("Ada Wren rolls 42 (1-100)")
+  local response = TGC.session.responses[TGC.Key("Ada Wren")]
+  if not response or response.choice ~= "MS" or response.roll ~= 42 then
+    TGC.GroupRoster = savedRollRoster
+    TGC.session.active = false
+    TGC._leader = wasLeader
+    return false, "roll 100"
+  end
+  TGC.Roll.OnSystem("Ada Wren rolls 7 (1-99)")
+  if response.choice ~= "OS" or response.roll ~= 7 then
+    TGC.GroupRoster = savedRollRoster
+    TGC.session.active = false
+    TGC._leader = wasLeader
+    return false, "roll 99"
+  end
+  TGC.session.active = false
+  TGC.session.acceptRolls = true
+  response.choice = "MS"
+  response.roll = nil
+  TGC.watch.tieNames = { "Ada Wren", "Bea Quinn" }
+  TGC.watch.result = { tied = {
+    { key = TGC.Key("Ada Wren"), name = "Ada Wren" },
+    { key = TGC.Key("Bea Quinn"), name = "Bea Quinn" },
+  } }
+  TGC.session.responses[TGC.Key("Bea Quinn")] = { key = TGC.Key("Bea Quinn"), name = "Bea Quinn", choice = "MS" }
+  TGC.Roll.OnSystem("Ada Wren rolls 15 (1-99)")
+  if response.choice ~= "MS" or response.roll ~= nil then
+    TGC.GroupRoster = savedRollRoster
+    TGC._leader = wasLeader
+    return false, "tie ignores 99"
+  end
+  TGC.Roll.OnSystem("Ada Wren rolls 88 (1-100)")
+  TGC.GroupRoster = savedRollRoster
+  TGC.session.active = false
+  TGC.session.acceptRolls = false
+  TGC._leader = wasLeader
+  if response.choice ~= "MS" or response.roll ~= 88 then return false, "tie roll" end
+  local prevLoot = GetLootMethod
+  TGC._group = true
+  TGC._leader = true
+  TGC._officer = true
+  GetLootMethod = function() return "group" end
+  if TGC.ShouldOfferTrack() then
+    GetLootMethod = prevLoot
+    TGC._group, TGC._leader, TGC._officer = wasGroup, wasLeader, nil
+    return false, "track without master"
+  end
+  GetLootMethod = function() return "master", 0 end
+  if not TGC.ShouldOfferTrack() then
+    GetLootMethod = prevLoot
+    TGC._group, TGC._leader, TGC._officer = wasGroup, wasLeader, nil
+    return false, "track with master"
+  end
+  GetLootMethod = nil
+  local unknown = TGC.ShouldOfferTrack()
+  GetLootMethod = prevLoot
+  TGC._group, TGC._leader, TGC._officer = wasGroup, wasLeader, nil
+  if not unknown then return false, "track when method is unknown" end
+  TGC.rosterLoaded = false
+  TGC.roster = {}
   return true
   end
   local ok, a, b = pcall(run)

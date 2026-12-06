@@ -71,6 +71,7 @@ function TGC.NewDB(guild)
     nextWin = 0,
     group = "default",
     settings = { seconds = 30, resetDay = 2, resetHour = 15, officerMax = 1 },
+    roles = { enchanter = "", banker = "", bankItems = {}, mules = {} },
     lockout = lockout,
     lockouts = { default = lockout },
     tierItems = {},
@@ -164,12 +165,14 @@ local function EncodeScore(sheet)
   for _, win in ipairs(wins) do packedWins[#packedWins + 1] = EncodeWin(win) end
 
   local current = sheet and sheet.current or {}
+  local osCount = tonumber(current.os) or 0
   return table.concat(weeks, ","),
     table.concat(raids, ","),
     table.concat(packedWins, ","),
     TGC.CleanTight(current.lockout, 24),
     tostring(current.tier or 0),
-    tostring(current.other or 0)
+    tostring(current.other or 0),
+    osCount ~= 0 and tostring(osCount) or nil
 end
 
 local function SheetHasData(sheet)
@@ -178,15 +181,15 @@ local function SheetHasData(sheet)
   if type(sheet.raids) == "table" and #sheet.raids > 0 then return true end
   if type(sheet.wins) == "table" and #sheet.wins > 0 then return true end
   local current = sheet.current
-  if type(current) == "table" and ((current.lockout or "") ~= "" or (tonumber(current.tier) or 0) ~= 0 or (tonumber(current.other) or 0) ~= 0) then
+  if type(current) == "table" and ((current.lockout or "") ~= "" or (tonumber(current.tier) or 0) ~= 0 or (tonumber(current.other) or 0) ~= 0 or (tonumber(current.os) or 0) ~= 0) then
     return true
   end
   return false
 end
 
 local function EncodePlayer(player)
-  local weeks, raids, wins, lockout, tier, other = EncodeScore(player)
-  return table.concat({
+  local weeks, raids, wins, lockout, tier, other, os = EncodeScore(player)
+  local fields = {
     TGC.Clean(player.name, 48),
     TGC.CleanTight(player.class, 16),
     TGC.CleanTight(player.spec, 24),
@@ -198,7 +201,9 @@ local function EncodePlayer(player)
     lockout,
     tier,
     other,
-  }, "|")
+  }
+  if os then fields[#fields + 1] = os end
+  return table.concat(fields, "|")
 end
 
 local function UniqueNumbers(text, cap)
@@ -215,7 +220,7 @@ local function UniqueNumbers(text, cap)
   return list
 end
 
-local function DecodeScore(weeksText, raidsText, winsText, lockText, tierText, otherText)
+local function DecodeScore(weeksText, raidsText, winsText, lockText, tierText, otherText, osText)
   local weeks = UniqueNumbers(weeksText, 40)
   local raids = {}
   local raidSeen = {}
@@ -246,6 +251,7 @@ local function DecodeScore(weeksText, raidsText, winsText, lockText, tierText, o
       lockout = TGC.CleanTight(lockText, 24),
       tier = TGC.Num(tierText),
       other = TGC.Num(otherText),
+      os = TGC.Num(osText),
     },
   }
 end
@@ -257,7 +263,7 @@ local function DecodePlayer(rest)
   local guildFlag = false
   if fields[4] == "g" then guildFlag = true
   elseif fields[4] == "u" then guildFlag = nil end
-  local score = DecodeScore(fields[6], fields[7], fields[8], fields[9], fields[10], fields[11])
+  local score = DecodeScore(fields[6], fields[7], fields[8], fields[9], fields[10], fields[11], fields[12])
   score.name = name
   score.class = TGC.CleanTight(fields[2], 16)
   score.spec = TGC.CleanTight(fields[3], 24)
@@ -320,6 +326,34 @@ function TGC.Encode(db, forSum)
   table.sort(tierIds, function(a, b) return tonumber(a) < tonumber(b) end)
   lines[#lines + 1] = "T|" .. table.concat(tierIds, ",")
 
+  local roles = db.roles or {}
+  if (roles.enchanter or "") ~= "" or (roles.banker or "") ~= "" then
+    lines[#lines + 1] = "Y|" .. TGC.Clean(roles.enchanter, 48) .. "|" .. TGC.Clean(roles.banker, 48)
+  end
+  local bankIds = {}
+  for id, on in pairs(roles.bankItems or {}) do
+    if on and tonumber(id) then bankIds[#bankIds + 1] = tostring(tonumber(id)) end
+  end
+  table.sort(bankIds, function(a, b) return tonumber(a) < tonumber(b) end)
+  if #bankIds > 0 then lines[#lines + 1] = "J|" .. table.concat(bankIds, ",") end
+  local mules = {}
+  for _, mule in ipairs(roles.mules or {}) do
+    if type(mule) == "table" and mule.name and mule.name ~= "" then mules[#mules + 1] = mule end
+  end
+  table.sort(mules, function(a, b) return (a.name or "") < (b.name or "") end)
+  for _, mule in ipairs(mules) do
+    local itemIds = {}
+    for id, on in pairs(mule.items or {}) do
+      if on and tonumber(id) then itemIds[#itemIds + 1] = tostring(tonumber(id)) end
+    end
+    table.sort(itemIds, function(a, b) return tonumber(a) < tonumber(b) end)
+    lines[#lines + 1] = "M|" .. table.concat({
+      TGC.Clean(mule.name, 48),
+      tostring(math.floor(tonumber(mule.quality) or 0)),
+      table.concat(itemIds, ","),
+    }, "|")
+  end
+
   for _, key in ipairs(SortedKeys(db.players)) do
     local player = db.players[key]
     if type(player) == "table" and player.name and player.name ~= "" then
@@ -329,8 +363,8 @@ function TGC.Encode(db, forSum)
           local token = GroupToken(trackName)
           local track = player.tracks[trackName]
           if token and token ~= "default" and SheetHasData(track) then
-            local weeks, raids, wins, trackLock, tier, other = EncodeScore(track)
-            lines[#lines + 1] = "K|" .. table.concat({
+            local weeks, raids, wins, trackLock, tier, other, os = EncodeScore(track)
+            local fields = {
               token,
               TGC.Clean(player.name, 48),
               weeks,
@@ -339,7 +373,9 @@ function TGC.Encode(db, forSum)
               trackLock,
               tier,
               other,
-            }, "|")
+            }
+            if os then fields[#fields + 1] = os end
+            lines[#lines + 1] = "K|" .. table.concat(fields, "|")
           end
         end
       end
@@ -461,7 +497,7 @@ function TGC.Decode(text)
         local key = TGC.Key(fields[2])
         local player = key and db.players[key]
         if group and group ~= "default" and player then
-          local score = DecodeScore(fields[3], fields[4], fields[5], fields[6], fields[7], fields[8])
+          local score = DecodeScore(fields[3], fields[4], fields[5], fields[6], fields[7], fields[8], fields[9])
           player.tracks = player.tracks or {}
           player.tracks[group] = score
           for _, win in ipairs(score.wins) do
@@ -481,6 +517,33 @@ function TGC.Decode(text)
             note = TGC.Clean(fields[5], 80),
             itemName = TGC.Clean(fields[6], 48),
           }
+        end
+      elseif op == "Y" then
+        local fields = TGC.Split(rest or "", "|")
+        db.roles.enchanter = TGC.Clean(fields[1], 48)
+        db.roles.banker = TGC.Clean(fields[2], 48)
+      elseif op == "J" then
+        for _, id in ipairs(TGC.ParseIds(rest or "")) do db.roles.bankItems[id] = true end
+      elseif op == "M" then
+        local fields = TGC.Split(rest or "", "|")
+        local name = TGC.Clean(fields[1], 48)
+        local key = TGC.Key(name)
+        if key then
+          local items = {}
+          for _, id in ipairs(TGC.ParseIds(fields[3] or "")) do items[id] = true end
+          local quality = math.floor(TGC.Num(fields[2]))
+          if quality < 0 then quality = 0 end
+          if quality > 5 then quality = 5 end
+          local replaced = false
+          for index, mule in ipairs(db.roles.mules) do
+            if TGC.Key(mule.name) == key then
+              db.roles.mules[index] = { name = name, quality = quality, items = items }
+              replaced = true
+            end
+          end
+          if not replaced then
+            db.roles.mules[#db.roles.mules + 1] = { name = name, quality = quality, items = items }
+          end
         end
       elseif op == "N" then
         local fields = TGC.Split(rest or "", "|")
@@ -517,7 +580,7 @@ function TGC.CodecTest()
     wins = {
       { w = 100, tier = true, item = 19019, t = 40, lockout = "abc", spec = "MS", plus = true, n = 2, reason = "", itemName = "Thunderfury" },
     },
-    current = { lockout = "abc", tier = 1, other = 0 },
+    current = { lockout = "abc", tier = 1, other = 0, os = 2 },
     tracks = {
       alt = {
         weeks = { 100 },
@@ -525,13 +588,19 @@ function TGC.CodecTest()
         wins = {
           { w = 100, tier = false, item = 50, t = 41, lockout = "alt1", spec = "MS", plus = true, n = 1, reason = "", itemName = "Claw" },
         },
-        current = { lockout = "alt1", tier = 0, other = 1 },
+        current = { lockout = "alt1", tier = 0, other = 1, os = 3 },
       },
     },
   }
   db.players[TGC.Key("Bea Quinn")] = {
     name = "Bea Quinn", class = "PRIEST", spec = "", guild = nil, joined = 0,
     weeks = {}, raids = {}, wins = {}, current = { lockout = "", tier = 0, other = 0 },
+  }
+  db.roles = {
+    enchanter = "Ivy Moss",
+    banker = "Ned Bank",
+    bankItems = { [12345] = true },
+    mules = { { name = "Pat Mule", quality = 0, items = { [99] = true } } },
   }
   db.reservations[1] = { item = 19019, player = "Ada Wren", by = "Officer", t = 12, note = "discussed", itemName = "Thunderfury" }
   db.log[1] = { t = 12, by = "Officer", text = "Told the raid before pull." }
@@ -549,9 +618,12 @@ function TGC.CodecTest()
   if not bea or bea.guild ~= nil then return false, "unknown guild flag" end
   if #player.weeks ~= 2 or #player.wins ~= 1 or not player.wins[1].plus or player.wins[1].item ~= 19019 then return false, "wins" end
   if not player.raids[1] or player.raids[1].t ~= 40 then return false, "raid time" end
-  if player.current.tier ~= 1 or player.current.lockout ~= "abc" then return false, "current" end
+  if player.current.tier ~= 1 or player.current.lockout ~= "abc" or player.current.os ~= 2 then return false, "current" end
   local track = player.tracks and player.tracks.alt
-  if not track or #track.wins ~= 1 or track.wins[1].item ~= 50 or track.current.other ~= 1 or not track.raids[1] or track.raids[1].t ~= 41 then return false, "track" end
+  if not track or #track.wins ~= 1 or track.wins[1].item ~= 50 or track.current.other ~= 1 or track.current.os ~= 3 or not track.raids[1] or track.raids[1].t ~= 41 then return false, "track" end
+  if again.roles.enchanter ~= "Ivy Moss" or again.roles.banker ~= "Ned Bank" or not again.roles.bankItems[12345] then return false, "roles" end
+  local mule = again.roles.mules and again.roles.mules[1]
+  if not mule or mule.name ~= "Pat Mule" or mule.quality ~= 0 or not mule.items[99] then return false, "mule" end
   if #again.reservations ~= 1 or again.reservations[1].note ~= "discussed" then return false, "reservation" end
   if #again.log ~= 1 then return false, "log" end
   if TGC.ContentSum(db) ~= TGC.ContentSum(again) then return false, "checksum drifted" end
