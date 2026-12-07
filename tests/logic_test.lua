@@ -20,7 +20,7 @@ local function loadmod(path, namespace)
   local loader = loadstring or load
   local chunk, err = loader(src, "@" .. path)
   if not chunk then error(err) end
-  chunk("TGCLoot", namespace)
+  chunk("Gargul_WeightedLoot", namespace)
 end
 
 local ns = {}
@@ -29,13 +29,11 @@ local files = {
   "Codec.lua",
   "Score.lua",
   "Comm.lua",
-  "Loot.lua",
-  "Roll.lua",
-  "UI.lua",
-  "Main.lua",
+  "Window.lua",
+  "Bridge.lua",
 }
 for _, name in ipairs(files) do
-  loadmod(root .. "/TGCLoot/" .. name, ns)
+  loadmod(root .. "/Gargul_WeightedLoot/" .. name, ns)
 end
 
 local fine, passed, err = pcall(ns.SelfTest)

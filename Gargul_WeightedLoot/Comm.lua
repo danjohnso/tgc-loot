@@ -245,11 +245,5 @@ function Comm.OnMessage(prefix, text, _, sender)
   elseif kind == "K" then Comm.OnChunk(text, sender)
   elseif kind == "D" then Comm.OnDelta(text, sender)
   elseif kind == "P" then Comm.OnSpec(text, sender)
-  elseif kind == "O" and TGC.Roll then TGC.Roll.OnOpen(text, sender)
-  elseif kind == "R" and TGC.Roll then TGC.Roll.OnResponse(text, sender)
-  elseif kind == "U" and TGC.Roll then TGC.Roll.OnState(text, sender)
-  elseif kind == "I" and TGC.Roll then TGC.Roll.OnInfo(text, sender)
-  elseif kind == "B" and TGC.Roll then TGC.Roll.OnTie(text, sender)
-  elseif kind == "E" and TGC.Roll then TGC.Roll.OnEnd(text, sender)
   end
 end

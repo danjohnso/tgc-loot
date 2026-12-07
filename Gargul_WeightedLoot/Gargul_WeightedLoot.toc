@@ -1,0 +1,16 @@
+## Interface: 16001
+## Title: Gargul |cffe0b060Weighted Loot|r
+## Notes: 6-week weighted scores for Gargul rolls. Lowest score wins. Main spec beats off spec.
+## Author: Dan Johnson
+## Version: 1.0.0
+## Dependencies: Gargul
+## SavedVariables: TGCLootDB
+## DefaultState: enabled
+## X-Embed: Gargul
+
+Score.lua
+Codec.lua
+Core.lua
+Comm.lua
+Window.lua
+Bridge.lua

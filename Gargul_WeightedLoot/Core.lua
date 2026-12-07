@@ -1860,60 +1860,17 @@ function TGC.LogicTest()
   comm.lastServeRev, comm.lastServeAt, comm.sawSnapshotRev = oldRev, oldAt, nil
   TGC._officer = wasOfficer
   if throttled then return false, "serve throttle" end
-  local savedRoster = TGC.GroupRoster
-  local savedCandidate = GetMasterLootCandidate
-  TGC.GroupRoster = function()
-    return {
-      { name = "Ada Wren", key = TGC.Key("Ada Wren"), unit = "raid1" },
-      { name = "Ada Stone", key = TGC.Key("Ada Stone"), unit = "raid2" },
-    }
-  end
-  GetMasterLootCandidate = function(_, index)
-    if index == 1 then return "Ada" end
-    if index == 2 then return "Ada" end
-  end
-  local handed = TGC.Loot.Candidate(1, "Ada Wren")
-  GetMasterLootCandidate = function(_, index)
-    if index == 2 then return "Ada Wren" end
-    if index == 1 then return "Ada Stone" end
-  end
-  local exact = TGC.Loot.Candidate(1, "Ada Wren")
-  GetMasterLootCandidate = function(_, index)
-    if index == 1 then return "Bea" end
-  end
-  local only = TGC.Loot.Candidate(1, "Bea Quinn")
-  TGC.GroupRoster = savedRoster
-  GetMasterLootCandidate = savedCandidate
-  if handed then return false, "ambiguous candidate " .. tostring(handed) end
-  if exact ~= 2 then return false, "exact candidate " .. tostring(exact) end
-  if only ~= 1 then return false, "unique first name " .. tostring(only) end
   if not apply("Y|Ivy Moss|Ned Bank") then return false, "roles" end
   if TGC.db.roles.enchanter ~= "Ivy Moss" or TGC.db.roles.banker ~= "Ned Bank" then return false, "role names" end
   if apply("Y|Ivy Moss|Ned Bank") then return false, "role no-op" end
   if not apply("J|12345,67") then return false, "bank items" end
   if not TGC.db.roles.bankItems[12345] or not TGC.db.roles.bankItems[67] then return false, "bank ids" end
   if not apply("M|Pat Mule|0|99") then return false, "mule" end
-  local route, who = TGC.Loot.Route(99, 4)
-  if route ~= "mule" or who ~= "Pat Mule" then return false, "mule item" end
-  route, who = TGC.Loot.Route(12345, 4)
-  if route ~= "bank" or who ~= "Ned Bank" then return false, "bank route" end
-  route, who = TGC.Loot.Route(5, 2)
-  if route ~= "de" or who ~= "Ivy Moss" then return false, "green route" end
-  route = TGC.Loot.Route(5, 4)
-  if route ~= nil then return false, "unrouted epic" end
   if not apply("M|Quin Mule|3|") then return false, "quality mule" end
-  route, who = TGC.Loot.Route(8, 3)
-  if route ~= "mule" or who ~= "Quin Mule" then return false, "quality route" end
   if not apply("M|Pat Mule") then return false, "remove mule" end
   if #(TGC.db.roles.mules or {}) ~= 1 or TGC.db.roles.mules[1].name ~= "Quin Mule" then return false, "mule removed" end
   local quiet = TGC.Print
   TGC.Print = function() end
-  local lootLink = "|cffffffff|Hitem:555:0:0:0:0:0:0:0|h[Green Sword]|h|r"
-  local parsed = TGC.Loot.ParseSelfLoot("You receive loot: " .. lootLink .. ".")
-  if not parsed or not parsed:find("item:555", 1, true) then return false, "self loot" end
-  if TGC.Loot.ParseSelfLoot("Ada Wren receives loot: " .. lootLink .. ".") then return false, "other loot" end
-  local held = TGC.Loot.Remember(lootLink, 2)
-  if not held or held.route ~= "de" or held.who ~= "Ivy Moss" or held.tradeUntil ~= held.lootedAt + 7200 then return false, "held green" end
   local sorted = TGC.SortRows({
     { name = "Bea", competing = true, score = 1, roll = 10, choice = "MS" },
     { name = "Ada", competing = true, score = 1, roll = 90, choice = "MS" },
@@ -2039,122 +1996,6 @@ function TGC.LogicTest()
   TGC._group, TGC._leader, TGC._guildMaster, TGC._officer = wasGroup, wasLeader, wasGM, nil
   if not served then return false, "gm need" end
   TGC.GroupRoster = savedGroupRoster
-  local savedRollRoster = TGC.GroupRoster
-  TGC.GroupRoster = function()
-    return { { name = "Ada Wren", key = TGC.Key("Ada Wren"), class = "WARRIOR" } }
-  end
-  TGC._leader = true
-  TGC.session.active = true
-  TGC.session.acceptRolls = false
-  TGC.session.responses = {}
-  TGC.session.id = 1
-  TGC.watch.id = 1
-  TGC.Roll.OnSystem("Ada Wren rolls 42 (1-100)")
-  local response = TGC.session.responses[TGC.Key("Ada Wren")]
-  if not response or response.choice ~= "MS" or response.roll ~= 42 then
-    TGC.GroupRoster = savedRollRoster
-    TGC.session.active = false
-    TGC._leader = wasLeader
-    return false, "roll 100"
-  end
-  TGC.Roll.OnSystem("Ada Wren rolls 7 (1-99)")
-  if response.choice ~= "OS" or response.roll ~= 7 then
-    TGC.GroupRoster = savedRollRoster
-    TGC.session.active = false
-    TGC._leader = wasLeader
-    return false, "roll 99"
-  end
-  local savedPlayerName = TGC.PlayerName
-  TGC.PlayerName = function() return "Ada Wren" end
-  TGC.watch.mine = nil
-  TGC.Roll.OnSystem("You roll 64 (1-100)")
-  if response.choice ~= "MS" or response.roll ~= 64 or TGC.watch.mine ~= "MS" then
-    TGC.PlayerName = savedPlayerName
-    TGC.GroupRoster = savedRollRoster
-    TGC.session.active = false
-    TGC._leader = wasLeader
-    return false, "self roll 100"
-  end
-  TGC.Roll.OnSystem("You roll 3 (1-99)")
-  if response.choice ~= "OS" or response.roll ~= 3 or TGC.watch.mine ~= "OS" then
-    TGC.PlayerName = savedPlayerName
-    TGC.GroupRoster = savedRollRoster
-    TGC.session.active = false
-    TGC._leader = wasLeader
-    return false, "self roll 99"
-  end
-  TGC.Roll.OnSystem("You roll a 11 (1-100)")
-  if response.choice ~= "MS" or response.roll ~= 11 then
-    TGC.PlayerName = savedPlayerName
-    TGC.GroupRoster = savedRollRoster
-    TGC.session.active = false
-    TGC._leader = wasLeader
-    return false, "self roll a"
-  end
-  TGC.PlayerName = savedPlayerName
-  TGC.session.active = false
-  TGC.session.acceptRolls = true
-  response.choice = "MS"
-  response.roll = nil
-  TGC.watch.tieNames = { "Ada Wren", "Bea Quinn" }
-  TGC.watch.result = { tied = {
-    { key = TGC.Key("Ada Wren"), name = "Ada Wren" },
-    { key = TGC.Key("Bea Quinn"), name = "Bea Quinn" },
-  } }
-  TGC.session.responses[TGC.Key("Bea Quinn")] = { key = TGC.Key("Bea Quinn"), name = "Bea Quinn", choice = "MS" }
-  TGC.Roll.OnSystem("Ada Wren rolls 15 (1-99)")
-  if response.choice ~= "MS" or response.roll ~= nil then
-    TGC.GroupRoster = savedRollRoster
-    TGC._leader = wasLeader
-    return false, "tie ignores 99"
-  end
-  TGC.Roll.OnSystem("Ada Wren rolls 88 (1-100)")
-  if response.choice ~= "MS" or response.roll ~= 88 then
-    TGC.GroupRoster = savedRollRoster
-    TGC.session.active = false
-    TGC.session.acceptRolls = false
-    TGC._leader = wasLeader
-    return false, "tie roll"
-  end
-  response.roll = nil
-  TGC.session.acceptRolls = true
-  TGC.PlayerName = function() return "Ada Wren" end
-  TGC.Roll.OnSystem("You roll 21 (1-99)")
-  if response.choice ~= "MS" or response.roll ~= nil then
-    TGC.PlayerName = savedPlayerName
-    TGC.GroupRoster = savedRollRoster
-    TGC.session.acceptRolls = false
-    TGC._leader = wasLeader
-    return false, "self tie ignores 99"
-  end
-  TGC.Roll.OnSystem("You roll 70 (1-100)")
-  TGC.PlayerName = savedPlayerName
-  TGC.GroupRoster = savedRollRoster
-  TGC.session.active = false
-  TGC.session.acceptRolls = false
-  TGC._leader = wasLeader
-  if response.choice ~= "MS" or response.roll ~= 70 then return false, "self tie roll" end
-  local prevLoot = GetLootMethod
-  TGC._group = true
-  TGC._leader = true
-  TGC._officer = true
-  GetLootMethod = function() return "group" end
-  if TGC.ShouldOfferTrack() then
-    GetLootMethod = prevLoot
-    TGC._group, TGC._leader, TGC._officer = wasGroup, wasLeader, nil
-    return false, "track without master"
-  end
-  GetLootMethod = function() return "master", 0 end
-  if not TGC.ShouldOfferTrack() then
-    GetLootMethod = prevLoot
-    TGC._group, TGC._leader, TGC._officer = wasGroup, wasLeader, nil
-    return false, "track with master"
-  end
-  GetLootMethod = nil
-  local unknown = TGC.ShouldOfferTrack()
-  GetLootMethod = prevLoot
-  TGC._group, TGC._leader, TGC._officer = wasGroup, wasLeader, nil
-  if not unknown then return false, "track when method is unknown" end
   TGC.rosterLoaded = false
   TGC.roster = {}
   return true

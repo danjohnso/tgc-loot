@@ -120,6 +120,15 @@ function TGC.ScoreOf(current, rate, currentOnly)
   return (current or 0) + 2 * (rate or 0)
 end
 
+-- Main spec sorts ahead of off spec, and a lower score sorts ahead of a higher one.
+-- The gap is large enough that a score cannot cross into the next roll type.
+function TGC.WeightedSortPriority(choice, score)
+  local rank = 3
+  if choice == "MS" then rank = 1
+  elseif choice == "OS" then rank = 2 end
+  return rank * 100000 + (score or 0)
+end
+
 -- Contested wins count in their own category. An officer redirect of a free main-spec item counts too.
 function TGC.AwardPlus(result, overridden)
   if not result or (result.priority ~= "MS" and result.priority ~= "OS") then return false end
@@ -488,6 +497,9 @@ function TGC.SelfTest()
   check(mainEval.rows[1] and math.abs(mainEval.rows[1].rate - 0.25) < 1e-9, "default group rate stays on the player")
   check(altEval.rows[1] and math.abs(altEval.rows[1].rate - 0.5) < 1e-9, "alt group rate uses its own sheet")
   check(mainEval.rows[1] and altEval.rows[1] and mainEval.rows[1].status == "new" and altEval.rows[1].status == "new", "guild membership stays on the player")
+  check(TGC.WeightedSortPriority("MS", 1.5) < TGC.WeightedSortPriority("MS", 2), "a lower main-spec score sorts first")
+  check(TGC.WeightedSortPriority("MS", 50) < TGC.WeightedSortPriority("OS", 0), "main spec sorts ahead of off spec")
+  check(TGC.WeightedSortPriority("OS", 0) < TGC.WeightedSortPriority(nil, 0), "off spec sorts ahead of other rolls")
 
   if TGC.CodecTest then
     local ok, err = TGC.CodecTest()
