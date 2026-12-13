@@ -478,7 +478,7 @@ function TGC.HookGargul()
     Overview.SectionIndexes = nil
   end
   GL.Interface.Settings.WeightedLoot = {
-    description = "Contested main-spec items use a 6-week weighted score. Lowest score wins, and /roll breaks a tie. A new member uses the guild average until their own rate is higher. A guest in the roll drops the weekly rate for that item. The score decides the row order while this is on.",
+    description = "Contested main-spec items use a weighted score over the last several weeks. Lowest score wins, and /roll breaks a tie. A new member uses the guild average until their own rate is higher. A guest in the roll drops the weekly rate for that item. The score decides the row order while this is on. Attendance and awarded items are kept when the window changes.",
   }
   function GL.Interface.Settings.WeightedLoot:draw(Parent)
     local check = GL.AceGUI:Create("CheckBox")
@@ -489,6 +489,86 @@ function TGC.HookGargul()
       TGC.SetWeightedEnabled(value and true or false)
     end)
     Parent:AddChild(check)
+
+    local weeks = GL.AceGUI:Create("EditBox")
+    weeks:SetLabel("Weeks in the score (1-104). Press enter to save.")
+    weeks:SetText(tostring(TGC.WindowWeeks and TGC.WindowWeeks() or 6))
+    weeks:SetMaxLetters(3)
+    weeks:SetFullWidth(true)
+    weeks:SetCallback("OnEnterPressed", function(widget, _, text)
+      widget:ClearFocus()
+      if TGC.SaveWindow then TGC.SaveWindow(text) end
+      if TGC.WindowWeeks then widget:SetText(tostring(TGC.WindowWeeks())) end
+    end)
+    Parent:AddChild(weeks)
+
+    if not TGC.IsOfficer() then
+      local locked = GL.AceGUI:Create("Label")
+      locked:SetFullWidth(true)
+      locked:SetText("\nImport and export are for an officer or a higher rank.")
+      Parent:AddChild(locked)
+    else
+      local note = GL.AceGUI:Create("Label")
+      note:SetFullWidth(true)
+      note:SetText("\nExport fills the box with this loot record. Paste a record and import to replace players, attendance, and awarded items. The guild copy is updated.")
+      Parent:AddChild(note)
+
+      local box = GL.AceGUI:Create("MultiLineEditBox")
+      if box then
+        box:SetLabel("Loot record")
+        box:SetFullWidth(true)
+        box:SetNumLines(12)
+        box:SetMaxLetters(0)
+        box:DisableButton(true)
+        Parent:AddChild(box)
+
+        local export = GL.AceGUI:Create("Button")
+        export:SetText("Export")
+        export:SetWidth(120)
+        export:SetCallback("OnClick", function()
+          local text, why = TGC.ExportRecord()
+          if not text then
+            if why then TGC.Print(why) end
+            return
+          end
+          box:SetText(text)
+          if box.SetFocus then box:SetFocus() end
+          if box.HighlightText then box:HighlightText() end
+          TGC.Print("The loot record is in the box. Select it and copy.")
+        end)
+        Parent:AddChild(export)
+
+        local import = GL.AceGUI:Create("Button")
+        import:SetText("Import")
+        import:SetWidth(120)
+        import:SetCallback("OnClick", function()
+          local text = box.GetText and box:GetText() or ""
+          if text:gsub("%s", "") == "" then
+            TGC.Print("Paste a loot record first.")
+            return
+          end
+          local question = "Replace the loot record with this import? Players, attendance, and awarded items are overwritten, then sent to the guild."
+          local function yes()
+            if TGC.ImportRecord then TGC.ImportRecord(text) end
+          end
+          local popup = GL.Interface and GL.Interface.Dialogs and GL.Interface.Dialogs.PopupDialog
+          if popup and popup.open then
+            popup:open({ question = question, OnYes = yes })
+            return
+          end
+          if StaticPopupDialogs and StaticPopup_Show then
+            StaticPopupDialogs.TGC_WEIGHTED_IMPORT = {
+              text = question, button1 = "Import", button2 = "Cancel", OnAccept = yes,
+              timeout = 0, whileDead = true, hideOnEscape = true, preferredIndex = 3,
+            }
+            StaticPopup_Show("TGC_WEIGHTED_IMPORT")
+            return
+          end
+          TGC.Print("Couldn't ask for confirmation, so nothing was imported.")
+        end)
+        Parent:AddChild(import)
+      end
+    end
 
     local open = GL.AceGUI:Create("Button")
     open:SetText("Open scores")
@@ -501,7 +581,7 @@ function TGC.HookGargul()
 
     local help = GL.AceGUI:Create("Label")
     help:SetFullWidth(true)
-    help:SetText("\n/gl tgc opens scores. /gl tgc attendance reviews names. /gl tgc history lists past lockouts. The lockout is the week from Tuesday at 8:00 server. /gl tgc clear confirm erases the test record. Check Tier on the roll window for a tier token. /roll is main spec and /roll 99 is off spec.")
+    help:SetText("\n/gl tgc opens scores. /gl tgc weeks 8 sets how far the score looks back. Attendance and items are kept either way. An officer or a higher rank imports and exports the record from this page. /gl tgc attendance reviews names. /gl tgc history lists past lockouts. The lockout is the week from Tuesday at 8:00 server. /gl tgc clear confirm erases the test record. Check Tier on the roll window for a tier token. /roll is main spec and /roll 99 is off spec.")
     Parent:AddChild(help)
   end
 
@@ -555,6 +635,14 @@ function TGC.Slash(text)
     TGC.RecordAttendance()
   elseif cmd == "history" then
     if TGC.UI and TGC.UI.ShowAttendanceHistory then TGC.UI.ShowAttendanceHistory() end
+  elseif cmd == "weeks" then
+    local n = tonumber(rest)
+    if not n then
+      local weeks = TGC.WindowWeeks and TGC.WindowWeeks() or 6
+      TGC.Print("The score uses the last " .. weeks .. (weeks == 1 and " week." or " weeks.") .. " /gl tgc weeks 6")
+      return
+    end
+    if TGC.SaveWindow then TGC.SaveWindow(n) end
   elseif cmd == "group" then
     TGC.UseGroup(rest)
   elseif cmd == "push" then
@@ -584,7 +672,8 @@ function TGC.Slash(text)
     TGC.VoidWin(name, tonumber(n), reason)
   elseif cmd == "help" then
     TGC.Print("Lowest score wins. /roll is main spec, /roll 99 is off spec. Gargul awards the item.")
-    TGC.Print("/gl tgc — scores. The lockout is the week from Tuesday at 8:00 server. /gl tgc attendance — names. /gl tgc history — past lockouts.")
+    TGC.Print("/gl tgc — scores. The lockout is the week from Tuesday at 8:00 server. /gl tgc weeks 8 — how far the score looks back. /gl tgc attendance — names. /gl tgc history — past lockouts.")
+    TGC.Print("An officer or a higher rank imports and exports the record from Gargul settings, Weighted loot.")
     TGC.Print("/gl tgc group alt — separate sheet. Mark a tier token with the Tier box on the roll window.")
     TGC.Print("/gl tgc void Name 12 reason — exceptional correction. /gl tgc push or pull — sync.")
     TGC.Print("/gl tgc clear confirm — erase players, attendance, and awarded items.")

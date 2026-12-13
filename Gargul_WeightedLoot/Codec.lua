@@ -70,7 +70,7 @@ function TGC.NewDB(guild)
     guild = guild or "",
     nextWin = 0,
     group = "default",
-    settings = { seconds = 30, resetDay = 2, resetHour = 8, officerMax = 1 },
+    settings = { seconds = 30, resetDay = 2, resetHour = 8, officerMax = 1, weeks = 6 },
     roles = { enchanter = "", banker = "", bankItems = {}, mules = {} },
     lockout = lockout,
     lockouts = { default = lockout },
@@ -206,7 +206,7 @@ local function EncodePlayer(player)
   return table.concat(fields, "|")
 end
 
-local function UniqueNumbers(text, cap)
+local function UniqueNumbers(text)
   local list, seen = {}, {}
   for _, part in ipairs(TGC.Split(text or "", ",")) do
     local number = tonumber(part)
@@ -216,12 +216,11 @@ local function UniqueNumbers(text, cap)
     end
   end
   table.sort(list)
-  while #list > cap do table.remove(list, 1) end
   return list
 end
 
 local function DecodeScore(weeksText, raidsText, winsText, lockText, tierText, otherText, osText)
-  local weeks = UniqueNumbers(weeksText, 40)
+  local weeks = UniqueNumbers(weeksText)
   local raids = {}
   local raidSeen = {}
   for _, part in ipairs(TGC.Split(raidsText or "", ",")) do
@@ -234,14 +233,12 @@ local function DecodeScore(weeksText, raidsText, winsText, lockText, tierText, o
       end
     end
   end
-  while #raids > 40 do table.remove(raids, 1) end
 
   local wins = {}
   for _, part in ipairs(TGC.Split(winsText or "", ",")) do
     local win = part ~= "" and DecodeWin(part) or nil
     if win then wins[#wins + 1] = win end
   end
-  while #wins > 80 do table.remove(wins, 1) end
 
   return {
     weeks = weeks,
@@ -291,6 +288,7 @@ function TGC.Encode(db, forSum)
       tostring(settings.resetDay or 2),
       tostring(settings.resetHour or 8),
       tostring(settings.officerMax or 1),
+      tostring(settings.weeks or 6),
     }, "|"),
     table.concat({
       TGC.CleanTight(lockout.id, 24),
@@ -440,6 +438,7 @@ function TGC.Decode(text)
     resetDay = math.floor(Clamp(settings[2], 1, 7, 2)),
     resetHour = math.floor(Clamp(settings[3], 0, 23, 8)),
     officerMax = math.floor(Clamp(settings[4], 0, 10, 1)),
+    weeks = math.floor(Clamp(settings[5], 1, 104, 6)),
   }
 
   local lockout = TGC.Split(lines[4] or "", "|")
@@ -570,7 +569,7 @@ function TGC.CodecTest()
   db.writer = "Ada Wren"
   db.nextWin = 2
   db.group = "default"
-  db.settings = { seconds = 25, resetDay = 3, resetHour = 11, officerMax = 2 }
+  db.settings = { seconds = 25, resetDay = 3, resetHour = 11, officerMax = 2, weeks = 10 }
   db.lockout = { id = "abc", label = "MC", week = 100, started = 40 }
   db.lockouts = { default = db.lockout, alt = { id = "alt1", label = "BWL", week = 100, started = 41 } }
   db.tierItems = { [19019] = true, [123] = true }
@@ -608,7 +607,7 @@ function TGC.CodecTest()
   local again = TGC.Decode(TGC.Encode(db))
   if not again then return false, "decode failed" end
   if again.rev ~= 4 or again.guild ~= "Test Guild" or again.nextWin ~= 2 or again.group ~= "default" then return false, "header" end
-  if again.settings.seconds ~= 25 or again.settings.resetDay ~= 3 or again.settings.officerMax ~= 2 then return false, "settings" end
+  if again.settings.seconds ~= 25 or again.settings.resetDay ~= 3 or again.settings.officerMax ~= 2 or again.settings.weeks ~= 10 then return false, "settings" end
   if again.lockout.id ~= "abc" or again.lockout.label ~= "MC" or again.lockout.week ~= 100 then return false, "lockout" end
   if not again.lockouts or not again.lockouts.alt or again.lockouts.alt.id ~= "alt1" or again.lockouts.alt.started ~= 41 then return false, "alt lockout" end
   if not again.tierItems[19019] or not again.tierItems[123] then return false, "tier items" end
@@ -628,5 +627,19 @@ function TGC.CodecTest()
   if #again.log ~= 1 then return false, "log" end
   if TGC.ContentSum(db) ~= TGC.ContentSum(again) then return false, "checksum drifted" end
   if TGC.Encode(again, true) ~= TGC.Encode(db, true) then return false, "encode drifted" end
+  local manyWeeks, manyRaids, manyWins = {}, {}, {}
+  for n = 1, 45 do
+    manyWeeks[n] = n
+    manyRaids[n] = { w = n, id = "r" .. n, t = n }
+  end
+  for n = 1, 90 do
+    manyWins[n] = { w = n, tier = false, item = n, t = n, lockout = "r1", spec = "MS", plus = true, n = n, reason = "", itemName = "Item" }
+  end
+  db.players[TGC.Key("Ada Wren")].weeks = manyWeeks
+  db.players[TGC.Key("Ada Wren")].raids = manyRaids
+  db.players[TGC.Key("Ada Wren")].wins = manyWins
+  local kept = TGC.Decode(TGC.Encode(db))
+  local keptAda = kept and kept.players[TGC.Key("Ada Wren")]
+  if not keptAda or #keptAda.weeks ~= 45 or #keptAda.raids ~= 45 or #keptAda.wins ~= 90 then return false, "history kept" end
   return true
 end

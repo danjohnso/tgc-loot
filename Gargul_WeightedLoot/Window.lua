@@ -75,8 +75,16 @@ function UI.StatusLine()
   if not TGC.db then return "Loot record is still loading." end
   local enabled = TGC.WeightedEnabled and TGC.WeightedEnabled() and "on" or "off"
   local group = TGC.ActiveGroup and TGC.ActiveGroup() or "default"
-  return string.format("Weighted loot %s. Group %s. This week starts Tuesday at 8:00 server. %s",
-    enabled, group, TGC.RoleText and TGC.RoleText() or "")
+  local weeks = TGC.WindowWeeks and TGC.WindowWeeks() or 6
+  local span = weeks == 1 and "last week" or ("last " .. weeks .. " weeks")
+  return string.format("Weighted loot %s. Group %s. Score uses the %s. This week starts Tuesday at 8:00 server. %s",
+    enabled, group, span, TGC.RoleText and TGC.RoleText() or "")
+end
+
+local function HistoryEmpty()
+  local weeks = TGC.WindowWeeks and TGC.WindowWeeks() or 6
+  if weeks == 1 then return "No contested items this week." end
+  return "No contested items in the last " .. weeks .. " weeks."
 end
 
 local function WhenText(item, weekNow)
@@ -462,7 +470,7 @@ function UI.EnsureHistory()
   empty:SetPoint("TOPLEFT", 8, -6)
   empty:SetWidth(440)
   empty:SetJustifyH("LEFT")
-  empty:SetText("No contested items in the last 6 weeks.")
+  empty:SetText(HistoryEmpty())
   empty:SetTextColor(0.72, 0.66, 0.54)
   empty:Hide()
   frame.empty = empty
@@ -573,7 +581,7 @@ function UI.ShowHistory(key)
   end
   frame.list:SetHeight(math.max(HISTORY_ROW, #history * HISTORY_ROW))
   if #history == 0 then
-    frame.empty:SetText(row and "No contested items in the last 6 weeks." or "That player is not in the record.")
+    frame.empty:SetText(row and HistoryEmpty() or "That player is not in the record.")
     frame.empty:Show()
   else
     frame.empty:Hide()

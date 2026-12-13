@@ -1,5 +1,5 @@
--- Guild members can view the record. Officers keep the authoritative copy.
--- New loot changes are sent only by the raid leader, who has to be an officer or the guild master.
+-- Guild members can view the record. An officer or a higher rank keeps the authoritative copy.
+-- New loot changes are sent only by the raid leader, who has to be an officer or a higher rank.
 local _, TGC = ...
 
 TGC.Comm = TGC.Comm or {}

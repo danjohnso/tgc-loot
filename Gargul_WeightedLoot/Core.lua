@@ -253,16 +253,53 @@ function TGC.IsRaidLeader()
   return UnitIsGroupLeader and UnitIsGroupLeader("player") and true or false
 end
 
+function TGC.IsOfficerRank(name)
+  return type(name) == "string" and name:lower():match("^%s*officers?%s*$") ~= nil
+end
+
+-- Guild rank 0 is the guild master. A smaller index is a higher rank.
+-- The Officer rank, and every rank above it, can change the record.
+function TGC.OfficerCutoff()
+  local found = nil
+  local function note(name, rankIndex)
+    rankIndex = tonumber(rankIndex)
+    if rankIndex and TGC.IsOfficerRank(name) and (not found or rankIndex > found) then
+      found = rankIndex
+    end
+  end
+  if GuildControlGetNumRanks and GuildControlGetRankName then
+    local ok, count = pcall(GuildControlGetNumRanks)
+    if ok and type(count) == "number" then
+      for index = 1, count do
+        local fine, name = pcall(GuildControlGetRankName, index)
+        if fine then note(name, index - 1) end
+      end
+    end
+  end
+  if not found then
+    for _, info in pairs(TGC.roster or {}) do
+      note(info.rankName, info.rankIndex)
+    end
+  end
+  if found then return found end
+  local maxRank = TGC.db and TGC.db.settings and tonumber(TGC.db.settings.officerMax)
+  if not maxRank then maxRank = 1 end
+  return math.floor(maxRank)
+end
+
+function TGC.RankIsOfficer(rankIndex)
+  rankIndex = tonumber(rankIndex)
+  if not rankIndex then return false end
+  return rankIndex <= TGC.OfficerCutoff()
+end
+
 function TGC.IsOfficer()
   if TGC._officer ~= nil then return TGC._officer end
   if IsGuildLeader and IsGuildLeader() then return true end
-  if C_GuildInfo and C_GuildInfo.IsGuildOfficer and C_GuildInfo.IsGuildOfficer() then return true end
   if not GetGuildInfo then return false end
   local ok, _, _, rankIndex = pcall(GetGuildInfo, "player")
   if not ok or type(rankIndex) ~= "number" or TGC.Secret(rankIndex) then return false end
-  if rankIndex == 0 then return true end
-  local maxRank = TGC.db and TGC.db.settings and TGC.db.settings.officerMax or 1
-  return rankIndex <= maxRank
+  return TGC.RankIsOfficer(rankIndex)
 end
 
 function TGC.IsGuildMaster()
@@ -281,12 +318,12 @@ function TGC.CanMutate()
       return false, "Only the raid leader can change loot during a raid."
     end
     if TGC.GuildName() and not TGC.IsOfficer() then
-      return false, "The raid leader has to be the guild master or an officer."
+      return false, "The raid leader has to be an officer or a higher rank."
     end
     return true
   end
   if TGC.GuildName() and not TGC.IsOfficer() then
-    return false, "Only officers can prepare the loot record. Everyone else can view it."
+    return false, "Only an officer or a higher rank can change the loot record. Everyone else can view it."
   end
   return true
 end
@@ -297,7 +334,7 @@ function TGC.RoleText()
     return "Raid leader. Awards you confirm are the guild record."
   end
   if ok and TGC.GuildName() then
-    return "Officer prep. During a raid, only the raid leader can change loot."
+    return "Officer or higher. During a raid, only the raid leader can change loot."
   end
   if ok then return "Not in a guild. This copy stays on this account until you join one." end
   return why or "View only."
@@ -379,9 +416,7 @@ function TGC.SenderIsOfficer(sender)
   if TGC.SamePlayer(sender, TGC.PlayerName()) then return TGC.IsOfficer() end
   local info = TGC.LookupRoster(sender)
   if not info then return false end
-  if info.rankIndex == 0 then return true end
-  local maxRank = TGC.db and TGC.db.settings and TGC.db.settings.officerMax or 1
-  return info.rankIndex <= maxRank
+  return TGC.RankIsOfficer(info.rankIndex)
 end
 
 function TGC.SenderIsGuildMaster(sender)
@@ -519,6 +554,7 @@ function TGC.Sanitize(db, guild)
   if not resetHour or resetHour == 15 then resetHour = 8 end
   db.settings.resetHour = resetHour
   db.settings.officerMax = tonumber(db.settings.officerMax) or 1
+  db.settings.weeks = TGC.ClampWeeks(db.settings.weeks)
   db.roles = TGC.CleanRoles(db.roles)
   db.lockout = type(db.lockout) == "table" and db.lockout or { id = "", label = "", week = 0, started = 0 }
   db.tierItems = type(db.tierItems) == "table" and db.tierItems or {}
@@ -659,48 +695,17 @@ function TGC.RecomputeCurrent(player, lockoutId)
   player.current = { lockout = lockoutId or "", tier = tier, other = other, os = os }
 end
 
-local function PruneSheet(sheet, keep)
-  if type(sheet) ~= "table" then return end
-  local weeks = {}
-  for _, week in ipairs(sheet.weeks or {}) do
-    if week > keep then weeks[#weeks + 1] = week end
-  end
-  sheet.weeks = weeks
-  local wins = {}
-  for _, win in ipairs(sheet.wins or {}) do
-    if (win.w or 0) > keep then wins[#wins + 1] = win end
-  end
-  sheet.wins = wins
-  local raids = {}
-  for _, raid in ipairs(sheet.raids or {}) do
-    if (raid.w or 0) > keep then raids[#raids + 1] = raid end
-  end
-  sheet.raids = raids
+function TGC.Prune(db)
+  if not db then return end
+  while #(db.log or {}) > 60 do table.remove(db.log, 1) end
 end
 
-function TGC.Prune(db, weekNow)
-  if not db or not weekNow or weekNow <= 0 then return end
-  -- The score window is week > now - 6. Keeping now - 8 left two weeks the score no longer reads.
-  local keep = weekNow - (TGC.WINDOW or 6)
-  for _, player in pairs(db.players) do
-    if type(player) == "table" then
-      PruneSheet(player, keep)
-      if type(player.tracks) == "table" then
-        for _, track in pairs(player.tracks) do PruneSheet(track, keep) end
-      end
-    end
-  end
-  while #db.log > 60 do table.remove(db.log, 1) end
-end
-
--- View-only clients drop old weeks locally. An officer publishes one new revision when the record actually shrank.
+-- The score window does not delete attendance or awarded items. Only the short log is trimmed.
 function TGC.PruneIfStale()
   local db = TGC.db
   if not db then return false end
-  local week = TGC.CurrentWeek()
-  if not week or week <= 0 then return false end
   local before = TGC.ContentSum(db)
-  TGC.Prune(db, week)
+  TGC.Prune(db)
   if TGC.ContentSum(db) == before then return false end
   if not TGC.CanMutate() then return true end
   db.rev = (db.rev or 0) + 1
@@ -717,7 +722,6 @@ local function PushWeek(player, week)
   end
   player.weeks[#player.weeks + 1] = week
   table.sort(player.weeks)
-  while #player.weeks > 40 do table.remove(player.weeks, 1) end
   return true
 end
 
@@ -727,7 +731,6 @@ local function PushRaid(sheet, week, raidId, stamp)
     if raid.id == raidId then return false end
   end
   sheet.raids[#sheet.raids + 1] = { w = week, id = raidId, t = tonumber(stamp) or 0 }
-  while #sheet.raids > 40 do table.remove(sheet.raids, 1) end
   return true
 end
 
@@ -763,7 +766,7 @@ function TGC.ApplyLine(line)
     }
     db.lockouts[group] = lock
     if group == TGC.ActiveGroup() then db.lockout = lock end
-    TGC.Prune(db, lock.week)
+    TGC.Prune(db)
     return true
   end
 
@@ -829,7 +832,6 @@ function TGC.ApplyLine(line)
       reason = TGC.Clean(fields[11], 80),
       itemName = TGC.Clean(fields[12], 48),
     }
-    while #sheet.wins > 80 do table.remove(sheet.wins, 1) end
     TGC.RecomputeCurrent(sheet, lockId)
     if item > 0 then db.tierItems[item] = tier or nil end
     if fields[11] and TGC.Clean(fields[11], 80) ~= "" then
@@ -1041,6 +1043,9 @@ function TGC.ApplyLine(line)
     db.settings.resetDay = math.floor(math.max(1, math.min(7, TGC.Num(fields[2], 2))))
     db.settings.resetHour = math.floor(math.max(0, math.min(23, TGC.Num(fields[3], 8))))
     db.settings.officerMax = math.floor(math.max(0, math.min(10, TGC.Num(fields[4], 1))))
+    if fields[5] and fields[5] ~= "" then
+      db.settings.weeks = TGC.ClampWeeks(fields[5])
+    end
     return true
   end
 
@@ -1579,12 +1584,29 @@ function TGC.DeclareSpec(text)
   return true
 end
 
-function TGC.SaveSettings(seconds, day, hour, officerMax)
-  return TGC.Mutate(string.format("G|%d|%d|%d|%d",
+function TGC.SaveSettings(seconds, day, hour, officerMax, weeks)
+  local current = TGC.db and TGC.db.settings or {}
+  return TGC.Mutate(string.format("G|%d|%d|%d|%d|%d",
     math.floor(tonumber(seconds) or 30),
     math.floor(tonumber(day) or 2),
     math.floor(tonumber(hour) or 15),
-    math.floor(tonumber(officerMax) or 1)))
+    math.floor(tonumber(officerMax) or 1),
+    TGC.ClampWeeks(weeks or current.weeks)))
+end
+
+function TGC.SaveWindow(weeks)
+  weeks = TGC.ClampWeeks(weeks)
+  if not TGC.db then return false, "Loot record is still loading." end
+  if weeks == TGC.WindowWeeks() then
+    TGC.Print("The score already uses the last " .. weeks .. (weeks == 1 and " week." or " weeks."))
+    return true
+  end
+  local settings = TGC.db.settings or {}
+  local worked, err = TGC.SaveSettings(settings.seconds, settings.resetDay, settings.resetHour, settings.officerMax, weeks)
+  if worked then
+    TGC.Print("The score now uses the last " .. weeks .. (weeks == 1 and " week." or " weeks.") .. " Older attendance and items stay in the record.")
+  end
+  return worked, err
 end
 
 function TGC.SaveRoles(enchanter, banker)
@@ -1805,7 +1827,7 @@ function TGC.RosterRows()
   return rows
 end
 
--- Contested wins inside the six-week window. Those are the items in the score.
+-- Contested wins inside the scoring window. Those are the items in the score. Older wins stay stored.
 function TGC.ScoreHistory(key)
   if not TGC.db or not key then return {} end
   local player = TGC.db.players[key]
@@ -1851,6 +1873,7 @@ function TGC.ClearRecord()
   fresh.settings.resetDay = tonumber(settings.resetDay) or fresh.settings.resetDay
   fresh.settings.resetHour = tonumber(settings.resetHour) or fresh.settings.resetHour
   fresh.settings.officerMax = tonumber(settings.officerMax) or fresh.settings.officerMax
+  fresh.settings.weeks = TGC.ClampWeeks(settings.weeks)
   if type(previous.roles) == "table" then fresh.roles = previous.roles end
   fresh.group = TGC.ActiveGroup()
   fresh.rev = (previous.rev or 0) + 1
@@ -1865,6 +1888,40 @@ function TGC.ClearRecord()
   if TGC.UI and TGC.UI.HideAttendanceHistory then TGC.UI.HideAttendanceHistory() end
   TGC.Print("Cleared the loot record. Players, attendance, and awarded items are gone. Revision " .. fresh.rev .. " was sent.")
   return true
+end
+
+function TGC.ExportRecord()
+  if not TGC.IsOfficer() then
+    return nil, "Only an officer or a higher rank can export the loot record."
+  end
+  if not TGC.db then return nil, "Loot record is still loading." end
+  return TGC.Encode(TGC.db)
+end
+
+local IMPORT_WHY = {
+  empty = "Paste a loot record first.",
+  ["too large"] = "That record is too large to import.",
+  version = "That text is not a TGC Loot record.",
+}
+
+function TGC.ImportRecord(text)
+  if not TGC.IsOfficer() then
+    TGC.Print("Only an officer or a higher rank can import a loot record.")
+    return false
+  end
+  local ok, why = TGC.CanMutate()
+  if not ok then
+    TGC.Print(why)
+    return false, why
+  end
+  if type(text) ~= "string" then text = "" end
+  text = text:gsub("\r", ""):gsub("^%s+", ""):gsub("%s+$", "")
+  local db, err = TGC.Decode(text)
+  if not db then
+    TGC.Print(IMPORT_WHY[err] or "That text is not a TGC Loot record.")
+    return false
+  end
+  return TGC.ReplaceDB(db)
 end
 
 function TGC.ReplaceDB(incoming)
@@ -1981,6 +2038,76 @@ function TGC.LogicTest()
   if apply("S|Bea|Holy") then return false, "spec no-op should not count as a change" end
   if not apply("G|40|2|15|1") then return false, "settings" end
   if TGC.db.settings.seconds ~= 40 then return false, "seconds" end
+  if TGC.db.settings.weeks ~= 6 then return false, "default weeks" end
+  if not apply("G|40|2|15|1|8") then return false, "weeks" end
+  if TGC.db.settings.weeks ~= 8 or TGC.WindowWeeks() ~= 8 then return false, "weeks saved" end
+  if not apply("G|40|2|15|1|6") then return false, "weeks restored" end
+  if TGC.WindowWeeks() ~= 6 then return false, "weeks back to six" end
+  local priorOfficer, priorGroup, priorDb = TGC._officer, TGC._group, TGC.db
+  local priorPrint = TGC.Print
+  local priorSend = TGC.Comm and TGC.Comm.SendSnapshot
+  TGC.db = TGC.Decode(TGC.Encode(priorDb))
+  TGC.Print = function() end
+  TGC._group = false
+  TGC._officer = false
+  if TGC.ExportRecord() then
+    TGC.db, TGC._officer, TGC._group, TGC.Print = priorDb, priorOfficer, priorGroup, priorPrint
+    if TGC.Comm and priorSend then TGC.Comm.SendSnapshot = priorSend end
+    return false, "export locked"
+  end
+  TGC._officer = true
+  local exported = TGC.ExportRecord()
+  if type(exported) ~= "string" or not exported:find("Ada", 1, true) then
+    TGC.db, TGC._officer, TGC._group, TGC.Print = priorDb, priorOfficer, priorGroup, priorPrint
+    if TGC.Comm and priorSend then TGC.Comm.SendSnapshot = priorSend end
+    return false, "export text"
+  end
+  local decoded = TGC.Decode(exported)
+  if not decoded or TGC.ContentSum(decoded) ~= TGC.ContentSum(TGC.db) then
+    TGC.db, TGC._officer, TGC._group, TGC.Print = priorDb, priorOfficer, priorGroup, priorPrint
+    if TGC.Comm and priorSend then TGC.Comm.SendSnapshot = priorSend end
+    return false, "export round trip"
+  end
+  local revBefore = TGC.db.rev or 0
+  TGC.db.players.tempgone = { name = "Temp Gone", weeks = {}, raids = {}, wins = {}, current = {} }
+  if TGC.Comm then TGC.Comm.SendSnapshot = function() end end
+  local pasted = exported:gsub("\n", "\r\n")
+  if not TGC.ImportRecord(pasted) or TGC.db.players.tempgone or not TGC.db.players[TGC.Key("Ada")] then
+    TGC.db, TGC._officer, TGC._group, TGC.Print = priorDb, priorOfficer, priorGroup, priorPrint
+    if TGC.Comm and priorSend then TGC.Comm.SendSnapshot = priorSend end
+    return false, "import"
+  end
+  if (TGC.db.rev or 0) <= revBefore then
+    TGC.db, TGC._officer, TGC._group, TGC.Print = priorDb, priorOfficer, priorGroup, priorPrint
+    if TGC.Comm and priorSend then TGC.Comm.SendSnapshot = priorSend end
+    return false, "import rev"
+  end
+  if TGC.ImportRecord("not a record") or not TGC.db.players[TGC.Key("Ada")] then
+    TGC.db, TGC._officer, TGC._group, TGC.Print = priorDb, priorOfficer, priorGroup, priorPrint
+    if TGC.Comm and priorSend then TGC.Comm.SendSnapshot = priorSend end
+    return false, "import rejected junk"
+  end
+  TGC._officer = false
+  if TGC.ImportRecord(exported) then
+    TGC.db, TGC._officer, TGC._group, TGC.Print = priorDb, priorOfficer, priorGroup, priorPrint
+    if TGC.Comm and priorSend then TGC.Comm.SendSnapshot = priorSend end
+    return false, "import locked"
+  end
+  TGC.db, TGC._officer, TGC._group, TGC.Print = priorDb, priorOfficer, priorGroup, priorPrint
+  if TGC.Comm and priorSend then TGC.Comm.SendSnapshot = priorSend end
+  local savedRoster, savedLoaded = TGC.roster, TGC.rosterLoaded
+  TGC.rosterLoaded = true
+  TGC.roster = {
+    [TGC.Key("Guild Master")] = { name = "Guild Master", rankName = "Guild Master", rankIndex = 0 },
+    [TGC.Key("Class Lead")] = { name = "Class Lead", rankName = "Class Lead", rankIndex = 1 },
+    [TGC.Key("Off Icer")] = { name = "Off Icer", rankName = "Officer", rankIndex = 2 },
+    [TGC.Key("Raid Er")] = { name = "Raid Er", rankName = "Raider", rankIndex = 3 },
+  }
+  if TGC.OfficerCutoff() ~= 2 or not TGC.SenderIsOfficer("Guild Master") or not TGC.SenderIsOfficer("Class Lead") or not TGC.SenderIsOfficer("Off Icer") or TGC.SenderIsOfficer("Raid Er") then
+    TGC.roster, TGC.rosterLoaded = savedRoster, savedLoaded
+    return false, "officer or higher"
+  end
+  TGC.roster, TGC.rosterLoaded = savedRoster, savedLoaded
   local line = TGC.AwardLine("Ada", "WARRIOR", 99, false, "MS", true, "lock1", "", "Claw")
   if #("D~1~" .. line) > 255 then return false, "award line is too long" end
   if not apply(line) then return false, "award helper" end
@@ -2159,7 +2286,7 @@ function TGC.LogicTest()
   scratchAda.weeks[#scratchAda.weeks + 1] = 95
   scratchAda.wins[#scratchAda.wins + 1] = { w = 94, tier = false, item = 1, t = 1, lockout = "old", spec = "MS", plus = true, n = 50, reason = "", itemName = "Old" }
   scratchAda.wins[#scratchAda.wins + 1] = { w = 95, tier = false, item = 2, t = 2, lockout = "old", spec = "MS", plus = true, n = 51, reason = "", itemName = "Keep" }
-  TGC.Prune(scratch, 100)
+  TGC.Prune(scratch)
   local has94, has95, win94, win95 = false, false, false, false
   for _, week in ipairs(scratchAda.weeks) do
     if week == 94 then has94 = true elseif week == 95 then has95 = true end
@@ -2167,7 +2294,7 @@ function TGC.LogicTest()
   for _, win in ipairs(scratchAda.wins) do
     if win.w == 94 then win94 = true elseif win.w == 95 then win95 = true end
   end
-  if has94 or win94 or not has95 or not win95 then return false, "prune window" end
+  if not has94 or not win94 or not has95 or not win95 then return false, "history kept" end
   local weekNow = TGC.WeekId(TGC._now, 2, 15)
   local fresh = TGC.NewDB("Test Guild")
   fresh.rev = 2
@@ -2195,9 +2322,9 @@ function TGC.LogicTest()
   TGC.Comm.SendSnapshot = oldSend
   TGC.db = savedForPrune
   TGC._group, TGC._leader, TGC._guildMaster = wasGroup, wasLeader, wasGM
-  if not pruned or prunedRev ~= 3 or sent ~= 1 or sawOld or not sawNew then
+  if pruned or prunedRev ~= 2 or sent ~= 0 or not sawOld or not sawNew then
     TGC.Print = quiet
-    return false, "login prune"
+    return false, "login keeps history"
   end
   TGC.rosterLoaded = true
   TGC.roster[TGC.Key("Guild Master")] = { name = "Guild Master", rankIndex = 0 }
@@ -2333,12 +2460,13 @@ function TGC.LogicTest()
   local migrated = TGC.NewDB("Hour")
   migrated.settings.resetHour = 15
   TGC.Sanitize(migrated, "Hour")
-  if migrated.settings.resetHour ~= 8 then return false, "default hour" end
+  if migrated.settings.resetHour ~= 8 or migrated.settings.weeks ~= 6 then return false, "default hour" end
   migrated.settings.resetHour = 11
   TGC.Sanitize(migrated, "Hour")
   if migrated.settings.resetHour ~= 11 then return false, "custom hour" end
   TGC.db.settings.resetHour = 11
   TGC.db.settings.seconds = 45
+  TGC.db.settings.weeks = 9
   TGC.saved = { guilds = {}, awardLinks = { abc = { name = "Ada", n = 1 } } }
   local revBeforeClear = TGC.db.rev or 0
   TGC._group = false
@@ -2347,7 +2475,7 @@ function TGC.LogicTest()
   local cleared = TGC.ClearRecord()
   TGC.Print = quietClear
   if not cleared or next(TGC.db.players) then return false, "clear players" end
-  if TGC.db.settings.seconds ~= 45 or TGC.db.settings.resetHour ~= 11 then return false, "clear kept settings" end
+  if TGC.db.settings.seconds ~= 45 or TGC.db.settings.resetHour ~= 11 or TGC.db.settings.weeks ~= 9 then return false, "clear kept settings" end
   if (TGC.db.rev or 0) ~= revBeforeClear + 1 then return false, "clear rev" end
   if TGC.saved.awardLinks.abc then return false, "clear links" end
   return true

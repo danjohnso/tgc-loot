@@ -1,7 +1,7 @@
 -- 6-week weighted score. No game API calls: the logic tests load this file directly.
 --
 -- Score = current lockout contested items + (2 x historical rate).
--- Rate = contested wins / raid weeks attended, last 6 weeks.
+-- Rate = contested wins / raid weeks attended, over the configured window (6 by default).
 -- Main-spec tier, main-spec pieces, and off spec each keep their own wins.
 -- A guild member uses the guild average until their own rate is higher.
 -- A non-guild roller drops the weekly rate for that contest.
@@ -9,8 +9,21 @@
 local _, TGC = ...
 
 TGC.WINDOW = 6
+TGC.WINDOW_MAX = 104
 TGC.MEMBER_WEEKS = 4
 TGC.PUG_WEEKS = 2
+
+function TGC.ClampWeeks(weeks)
+  weeks = math.floor(tonumber(weeks) or TGC.WINDOW)
+  if weeks < 1 then weeks = 1 end
+  if weeks > TGC.WINDOW_MAX then weeks = TGC.WINDOW_MAX end
+  return weeks
+end
+
+function TGC.WindowWeeks()
+  local settings = TGC.db and TGC.db.settings
+  return TGC.ClampWeeks(settings and settings.weeks)
+end
 
 -- The default raid group keeps weeks, raids, wins, and current counts on the player.
 -- Any other group stores that same shape under player.tracks[group]. This read does not create a track.
@@ -50,7 +63,7 @@ function TGC.WeekStart(week, resetDay, resetHour)
 end
 
 function TGC.InWindow(week, now)
-  return type(week) == "number" and type(now) == "number" and week > now - TGC.WINDOW and week <= now
+  return type(week) == "number" and type(now) == "number" and week > now - TGC.WindowWeeks() and week <= now
 end
 
 local function CountsFor(win, category)
@@ -399,6 +412,15 @@ function TGC.SelfTest()
   check(TGC.PlayerCurrent(weekPlayer, "w100", true) == 0, "week lockout ignores another week's tier")
   check(TGC.PlayerCurrent(weekPlayer, "w100", "OS") == 1, "week lockout counts this week's off spec")
   check(TGC.InWindow(95, 100) and TGC.InWindow(100, 100) and not TGC.InWindow(94, 100), "window is six weeks")
+  local savedWindowDb = TGC.db
+  TGC.db = { settings = { weeks = 8 } }
+  check(TGC.WindowWeeks() == 8, "window setting")
+  check(TGC.InWindow(93, 100) and not TGC.InWindow(92, 100), "window follows the setting")
+  TGC.db = { settings = { weeks = 0 } }
+  check(TGC.WindowWeeks() == 1, "window stays at least one week")
+  TGC.db = { settings = { weeks = 500 } }
+  check(TGC.WindowWeeks() == TGC.WINDOW_MAX, "window stays within the cap")
+  TGC.db = savedWindowDb
 
   local function guild(key, player) return player and player.guild end
   local function blank(name, isGuild)
@@ -422,6 +444,19 @@ function TGC.SelfTest()
     elseif tier then player.current.tier = player.current.tier + 1
     else player.current.other = player.current.other + 1 end
   end
+
+  local savedWindowDb = TGC.db
+  local old = blank("Old", true)
+  attend(old, 93, "o93")
+  attend(old, 100, "o100")
+  win(old, 93, false, "o93")
+  TGC.db = { settings = { weeks = 8 } }
+  local wide = TGC.Evaluate({ { key = "old", name = "Old", choice = "MS" } }, { old = old }, 100, false, "none", guild)
+  check(wide.rows[1] and wide.rows[1].weeks == 2 and math.abs(wide.rows[1].personal - 0.5) < 1e-9, "wider window counts the older win")
+  TGC.db = { settings = { weeks = 6 } }
+  local narrow = TGC.Evaluate({ { key = "old", name = "Old", choice = "MS" } }, { old = old }, 100, false, "none", guild)
+  check(narrow.rows[1] and narrow.rows[1].weeks == 1 and (narrow.rows[1].personal or 0) == 0, "default window skips the older win")
+  TGC.db = savedWindowDb
 
   local ada = blank("Ada", true)
   for week = 97, 100 do attend(ada, week, "r" .. week) end

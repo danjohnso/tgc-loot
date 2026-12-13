@@ -11,7 +11,7 @@ Loot needs to be tracked as its picked up. There should be a pane of the picked 
 
 ### Data Integrity
 
-Guildmaster > Officer > everyone else. Data from seperate runs should sync between the GM and officers. Guild members should also get the record. Records only live for 6 weeks at a time. Memory is short.
+Guildmaster > Officer > everyone else. Data from seperate runs should sync between the GM and officers. Guild members should also get the record. Attendance and awarded items are kept. The score reads a configurable number of weeks, 6 by default. An officer, or any guild rank above Officer, can export that record from the Weighted loot settings page and import one to replace it. The same rule covers every other officer action.
 
 ### Loot Categories
 
@@ -32,7 +32,7 @@ Each loot category is scored seperately.
 
 Score = (# of items won this lockout that others also rolled on) + (2 x 6-week rate).
 
-The 6-week rate is contested wins divided by raid weeks attended, inside the current six-week window. Weeks roll forward. The week starts Tuesday at 8:00 server time, and that week is the lockout. Attendance history lists those weeks for the active raid group. Choosing a week shows who was recorded present.
+The rate is contested wins divided by raid weeks attended, inside the scoring window. That window defaults to six weeks and can be changed. Weeks roll forward. The week starts Tuesday at 8:00 server time, and that week is the lockout. Attendance and awarded items stay in the record when the window changes, so a later formula can still read them. Attendance history lists the stored weeks for the active raid group. Choosing a week shows who was recorded present.
 
 A guild wide average rate should be calculated every week as well. Guild members use this rate until their own rate is higher. The scores list shows each player's guild rank.
 
