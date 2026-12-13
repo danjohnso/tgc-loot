@@ -35,6 +35,16 @@ function TGC.CurrentWeek()
   return TGC.WeekId(TGC.Now(), settings.resetDay, settings.resetHour)
 end
 
+-- The lockout is the week. It opens Tuesday at 08:00 on the server clock.
+function TGC.WeekLockId(week)
+  return "w" .. tostring(math.floor(tonumber(week) or 0))
+end
+
+function TGC.CurrentLockout()
+  local week = TGC.CurrentWeek()
+  return { id = TGC.WeekLockId(week), label = "Week", week = week, started = 0 }
+end
+
 function TGC.ChatLocked()
   return C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() == true
 end
@@ -118,7 +128,7 @@ end
 function TGC.ItemID(link)
   if type(link) == "number" then return link end
   if type(link) ~= "string" then return nil end
-  return tonumber(link:match("|Hitem:(%d+)")) or tonumber(link)
+  return tonumber(link:match("|Hitem:(%d+)")) or tonumber(link:match("item:(%d+)")) or tonumber(link)
 end
 
 -- Item links and bare ids both count. A pasted link wins over unrelated numbers in the text.
@@ -314,12 +324,14 @@ function TGC.ReadRoster()
   if not ok or type(count) ~= "number" or TGC.Secret(count) or count < 1 then return end
   local nextRoster = {}
   for index = 1, count do
-    local fine, name, _, rankIndex, _, _, _, _, _, _, _, classFile = pcall(GetGuildRosterInfo, index)
+    local fine, name, rankName, rankIndex, _, _, _, _, _, _, _, classFile = pcall(GetGuildRosterInfo, index)
     if fine and type(name) == "string" and not TGC.Secret(name) then
       local key = TGC.Key(name)
       if key then
+        if type(rankName) ~= "string" or TGC.Secret(rankName) then rankName = "" end
         nextRoster[key] = {
           name = (name:gsub("%-.*$", "")),
+          rankName = rankName,
           rankIndex = tonumber(rankIndex) or 99,
           class = type(classFile) == "string" and not TGC.Secret(classFile) and classFile or nil,
         }
@@ -385,6 +397,68 @@ function TGC.PlayerIsGuild(key, player)
   return false
 end
 
+function TGC.IsPugRank(name)
+  return type(name) == "string" and name:lower():match("^%s*pug%s*$") ~= nil
+end
+
+function TGC.IsPugPlayer(key, player)
+  if TGC.rosterLoaded then
+    local info = TGC.LookupRoster(key or (player and player.name))
+    if info then return TGC.IsPugRank(info.rankName) end
+  end
+  return not TGC.PlayerIsGuild(key, player)
+end
+
+-- GuildControlGetRankName is 1-based and rank 1 is the guild master. Roster rankIndex 0 is that same rank.
+function TGC.RankAbove(rankIndex)
+  rankIndex = tonumber(rankIndex)
+  if not rankIndex or rankIndex <= 0 then return nil end
+  if GuildControlGetRankName then
+    local ok, name = pcall(GuildControlGetRankName, rankIndex)
+    if ok and type(name) == "string" and name ~= "" and not TGC.IsPugRank(name) then return name end
+  end
+  for _, info in pairs(TGC.roster or {}) do
+    if tonumber(info.rankIndex) == rankIndex - 1 and type(info.rankName) == "string" and info.rankName ~= "" then
+      return info.rankName
+    end
+  end
+end
+
+function TGC.PugRankIndex()
+  if GuildControlGetNumRanks and GuildControlGetRankName then
+    local ok, count = pcall(GuildControlGetNumRanks)
+    if ok and type(count) == "number" then
+      for index = 1, count do
+        local fine, name = pcall(GuildControlGetRankName, index)
+        if fine and TGC.IsPugRank(name) then return index - 1 end
+      end
+    end
+  end
+  for _, info in pairs(TGC.roster or {}) do
+    if TGC.IsPugRank(info.rankName) then return tonumber(info.rankIndex) end
+  end
+end
+
+function TGC.DisplayRank(key, player, weeks)
+  local frequent = (tonumber(weeks) or 0) >= (TGC.PUG_WEEKS or 2)
+  local info = TGC.rosterLoaded and TGC.LookupRoster(key or (player and player.name))
+  if info then
+    if TGC.IsPugRank(info.rankName) then
+      if frequent then return TGC.RankAbove(info.rankIndex) or info.rankName or "PUG" end
+      return (info.rankName ~= "" and info.rankName) or "PUG"
+    end
+    if type(info.rankName) == "string" and info.rankName ~= "" then return info.rankName end
+  end
+  if TGC.IsPugPlayer(key, player) then
+    if frequent then
+      local above = TGC.RankAbove(TGC.PugRankIndex())
+      if above then return above end
+    end
+    return "PUG"
+  end
+  return ""
+end
+
 function TGC.CleanRoles(roles)
   roles = type(roles) == "table" and roles or {}
   local bank = {}
@@ -441,7 +515,9 @@ function TGC.Sanitize(db, guild)
   db.settings = type(db.settings) == "table" and db.settings or {}
   db.settings.seconds = tonumber(db.settings.seconds) or 30
   db.settings.resetDay = tonumber(db.settings.resetDay) or 2
-  db.settings.resetHour = tonumber(db.settings.resetHour) or 15
+  local resetHour = tonumber(db.settings.resetHour)
+  if not resetHour or resetHour == 15 then resetHour = 8 end
+  db.settings.resetHour = resetHour
   db.settings.officerMax = tonumber(db.settings.officerMax) or 1
   db.roles = TGC.CleanRoles(db.roles)
   db.lockout = type(db.lockout) == "table" and db.lockout or { id = "", label = "", week = 0, started = 0 }
@@ -963,7 +1039,7 @@ function TGC.ApplyLine(line)
     local fields = TGC.Split(rest, "|")
     db.settings.seconds = math.floor(math.max(5, math.min(180, TGC.Num(fields[1], 30))))
     db.settings.resetDay = math.floor(math.max(1, math.min(7, TGC.Num(fields[2], 2))))
-    db.settings.resetHour = math.floor(math.max(0, math.min(23, TGC.Num(fields[3], 15))))
+    db.settings.resetHour = math.floor(math.max(0, math.min(23, TGC.Num(fields[3], 8))))
     db.settings.officerMax = math.floor(math.max(0, math.min(10, TGC.Num(fields[4], 1))))
     return true
   end
@@ -1103,11 +1179,10 @@ local function PackAttendance(pending, week, lockId, stamp, group)
 end
 
 function TGC.BuildAttendanceLines()
-  local lock = TGC.db and TGC.db.lockout
-  if not lock or lock.id == "" then return {}, 0 end
+  local lock = TGC.CurrentLockout()
   local group = TGC.ActiveGroup()
-  local week = lock.week ~= 0 and lock.week or TGC.CurrentWeek()
-  local stamp = (lock.started and lock.started > 0) and lock.started or TGC.Now()
+  local week = lock.week
+  local stamp = TGC.Now()
   local pending, skipped = {}, 0
   for _, member in ipairs(TGC.GroupRoster()) do
     local name = TGC.ValidFullName(member.name)
@@ -1151,14 +1226,10 @@ function TGC.SaveAttendance(entries)
     TGC.Print(why)
     return false, why
   end
-  local lock = TGC.db and TGC.db.lockout
-  if not lock or lock.id == "" then
-    TGC.Print("Start a lockout before taking attendance.")
-    return false
-  end
+  local lock = TGC.CurrentLockout()
   local group = TGC.ActiveGroup()
-  local week = lock.week ~= 0 and lock.week or TGC.CurrentWeek()
-  local stamp = (lock.started and lock.started > 0) and lock.started or TGC.Now()
+  local week = lock.week
+  local stamp = TGC.Now()
   local seen, pending, skipped = {}, {}, 0
   for _, entry in ipairs(entries or {}) do
     local raw = type(entry) == "string" and entry or (entry and entry.name)
@@ -1189,7 +1260,7 @@ function TGC.SaveAttendance(entries)
     if skipped > 0 then
       TGC.Print(skipped .. (skipped == 1 and " name needs" or " names need") .. " a first and last name. Nothing else was new.")
     else
-      TGC.Print("Attendance is already recorded for this lockout.")
+      TGC.Print("Attendance is already recorded for this week.")
     end
     return skipped == 0
   end
@@ -1303,9 +1374,6 @@ function TGC.RecordAttendance()
     TGC.Print(why)
     return false, why
   end
-  if not TGC.db.lockout or TGC.db.lockout.id == "" then
-    if not TGC.StartLockout("Raid") then return false end
-  end
   if TGC.UI and TGC.UI.ShowAttendance then
     TGC.UI.ShowAttendance()
     return true
@@ -1315,7 +1383,7 @@ function TGC.RecordAttendance()
   if skipped > 0 then
     TGC.Print(skipped .. (skipped == 1 and " raider needs" or " raiders need") .. " a first and last name before attendance is saved.")
   elseif #lines == 0 then
-    TGC.Print("Attendance is already recorded for this lockout.")
+    TGC.Print("Attendance is already recorded for this week.")
   end
   return true
 end
@@ -1384,6 +1452,100 @@ function TGC.ClearAttendance(name)
   name = TGC.Clean(name, 48)
   if name == "" then return false end
   return TGC.Mutate("C|" .. name .. "|*|" .. TGC.ActiveGroup())
+end
+
+local function NoteWeek(found, week, stamp, key)
+  week = math.floor(tonumber(week) or 0)
+  if week <= 0 then return end
+  local row = found[week]
+  if not row then
+    row = { week = week, id = TGC.WeekLockId(week), t = 0, count = 0, who = {} }
+    found[week] = row
+  end
+  stamp = tonumber(stamp) or 0
+  if stamp > 0 and (row.t == 0 or stamp < row.t) then row.t = stamp end
+  if key and not row.who[key] then
+    row.who[key] = true
+    row.count = row.count + 1
+  end
+end
+
+local function CollectWeeks(sheet, found, key)
+  local seen = {}
+  for _, raid in ipairs(sheet.raids or {}) do
+    local week = math.floor(tonumber(raid.w) or 0)
+    NoteWeek(found, week, raid.t, key)
+    if week > 0 then seen[week] = true end
+  end
+  for _, week in ipairs(sheet.weeks or {}) do
+    week = math.floor(tonumber(week) or 0)
+    if week > 0 and not seen[week] then NoteWeek(found, week, 0, key) end
+  end
+end
+
+-- Lockouts for one raid group, newest week first. A player counts once per week.
+function TGC.AttendanceWeeks(group)
+  if not TGC.db or type(TGC.db.players) ~= "table" then return {} end
+  group = TGC.GroupId(group) or TGC.ActiveGroup()
+  local found = {}
+  for key, player in pairs(TGC.db.players) do
+    if type(player) == "table" then
+      CollectWeeks(TGC.Sheet(player, group), found, key)
+    end
+  end
+  local settings = TGC.db.settings or {}
+  local list = {}
+  for _, row in pairs(found) do
+    row.who = nil
+    row.when = TGC.FormatWhen(TGC.WeekStart(row.week, settings.resetDay, settings.resetHour))
+    list[#list + 1] = row
+  end
+  table.sort(list, function(a, b) return a.week > b.week end)
+  return list
+end
+
+-- Who was recorded present in one lockout week, sorted by name.
+function TGC.WeekAttendees(week, group)
+  if not TGC.db or type(TGC.db.players) ~= "table" then return {} end
+  week = math.floor(tonumber(week) or 0)
+  if week <= 0 then return {} end
+  group = TGC.GroupId(group) or TGC.ActiveGroup()
+  local weekNow = TGC.CurrentWeek()
+  local rows = {}
+  for key, player in pairs(TGC.db.players) do
+    if type(player) == "table" then
+      local sheet = TGC.Sheet(player, group)
+      local stamp, present = nil, false
+      for _, raid in ipairs(sheet.raids or {}) do
+        if math.floor(tonumber(raid.w) or 0) == week then
+          present = true
+          local t = tonumber(raid.t) or 0
+          if not stamp or (t > 0 and (stamp == 0 or t < stamp)) then stamp = t end
+        end
+      end
+      if not present then
+        for _, have in ipairs(sheet.weeks or {}) do
+          if math.floor(tonumber(have) or 0) == week then
+            present = true
+            break
+          end
+        end
+      end
+      if present then
+        local attended = select(1, TGC.TrackStats(sheet, weekNow, false))
+        rows[#rows + 1] = {
+          key = key,
+          name = player.name or key,
+          class = player.class or "",
+          t = stamp or 0,
+          when = TGC.FormatWhen(stamp),
+          rank = TGC.DisplayRank(key, player, attended),
+        }
+      end
+    end
+  end
+  table.sort(rows, function(a, b) return (a.name or "") < (b.name or "") end)
+  return rows
 end
 
 function TGC.AttendanceRows(name, group)
@@ -1503,6 +1665,39 @@ function TGC.VoidWin(name, n, reason)
   return TGC.Mutate("V|" .. TGC.Clean(name, 48) .. "|" .. tostring(n or 0) .. "|" .. reason)
 end
 
+function TGC.AddPlayerItem(name, class, itemText, kind)
+  local ok, why = TGC.CanMutate()
+  if not ok then
+    TGC.Print(why)
+    return false, why
+  end
+  itemText = type(itemText) == "string" and itemText or ""
+  local itemID = TGC.ItemID(itemText) or 0
+  local itemName = TGC.ItemNameFromLink(itemText)
+  if itemName == "" and itemID > 0 then
+    local resolved
+    if C_Item and C_Item.GetItemInfo then
+      local ok, info = pcall(C_Item.GetItemInfo, itemID)
+      if ok and type(info) == "string" then resolved = info end
+    end
+    if not resolved and GetItemInfo then
+      local ok, info = pcall(GetItemInfo, itemID)
+      if ok and type(info) == "string" then resolved = info end
+    end
+    if type(resolved) == "string" and resolved ~= "" then itemName = resolved end
+  end
+  if itemName == "" then itemName = TGC.Clean(itemText, 48) end
+  if itemName == "" then
+    TGC.Print("Enter an item name or Ctrl-click an item.")
+    return false
+  end
+  if kind ~= "tier" and kind ~= "os" then kind = "piece" end
+  local line = TGC.AwardLine(name, class or "", itemID, kind == "tier", kind == "os" and "OS" or "MS", true, TGC.CurrentLockout().id, "Added from the player window", itemName)
+  if not TGC.Mutate(line) then return false end
+  TGC.Print("Added " .. itemName .. " for " .. tostring(name) .. ". Scores updated.")
+  return true
+end
+
 function TGC.AwardLine(name, class, item, tier, spec, plus, lockout, reason, itemName)
   local n = (TGC.db.nextWin or 0) + 1
   return "W|" .. table.concat({
@@ -1544,12 +1739,13 @@ end
 
 function TGC.Detail(row)
   if not row then return "" end
-  local status = TGC.StatusName(row.status or row.statusLetter)
+  local status = row.rank
+  if not status or status == "" then status = TGC.StatusName(row.status or row.statusLetter) end
   local how = ""
   if row.currentOnly then
-    how = " History is off because a guest is rolling."
+    how = " History is off because a PUG is rolling."
   elseif row.status == "new" or row.statusLetter == "N" then
-    how = string.format(" New member uses average %s or personal %s, whichever is higher.",
+    how = string.format(" Uses average %s or personal %s, whichever is higher.",
       TGC.FormatScore(row.guildAvg), TGC.FormatScore(row.personal))
   end
   return string.format("%s. Current %d. Rate %s (%d contested wins / %d weeks). Score %s.%s",
@@ -1561,7 +1757,7 @@ function TGC.RosterRows()
   if not TGC.db then return {} end
   local weekNow = TGC.CurrentWeek()
   local group = TGC.ActiveGroup()
-  local lock = TGC.db.lockout and TGC.db.lockout.id or ""
+  local lock = TGC.CurrentLockout().id
   local isGuild = function(key, player) return TGC.PlayerIsGuild(key, player) end
   local tierAvg = TGC.GuildAverage(TGC.db.players, weekNow, true, isGuild, group)
   local otherAvg = TGC.GuildAverage(TGC.db.players, weekNow, false, isGuild, group)
@@ -1576,10 +1772,9 @@ function TGC.RosterRows()
     local weeks, tierWins, tierPersonal, raids = TGC.TrackStats(sheet, weekNow, true)
     local _, otherWins, otherPersonal = TGC.TrackStats(sheet, weekNow, false)
     local _, osWins, osPersonal = TGC.TrackStats(sheet, weekNow, "OS")
+    local pugRole = TGC.IsPugPlayer(key, player)
     local function rateStatus(personal, average)
-      if not inGuild then return "pug" end
-      if (personal or 0) > (average or 0) then return "established" end
-      return "new"
+      return TGC.MemberStatus(inGuild, (personal or 0) > (average or 0), weeks, pugRole)
     end
     local tierRate = TGC.EffectiveRate(rateStatus(tierPersonal, tierAvg), tierPersonal, tierAvg)
     local otherRate = TGC.EffectiveRate(rateStatus(otherPersonal, otherAvg), otherPersonal, otherAvg)
@@ -1590,7 +1785,7 @@ function TGC.RosterRows()
     local status = TGC.MemberStatus(inGuild, own)
     rows[#rows + 1] = {
       key = key, name = player.name or name, class = player.class or class, spec = player.spec or "",
-      status = status, weeks = weeks, raids = raids, guild = inGuild,
+      status = status, rank = TGC.DisplayRank(key, player, weeks), weeks = weeks, raids = raids, guild = inGuild,
       tierWins = tierWins, otherWins = otherWins, osWins = osWins,
       tierRate = tierRate, otherRate = otherRate, osRate = osRate,
       tierCurrent = TGC.PlayerCurrent(sheet, lock, true),
@@ -1608,6 +1803,68 @@ function TGC.RosterRows()
   end
   table.sort(rows, function(a, b) return (a.name or "") < (b.name or "") end)
   return rows
+end
+
+-- Contested wins inside the six-week window. Those are the items in the score.
+function TGC.ScoreHistory(key)
+  if not TGC.db or not key then return {} end
+  local player = TGC.db.players[key]
+  if type(player) ~= "table" then return {} end
+  local sheet = ReadSheet(player, TGC.ActiveGroup()) or player
+  local weekNow = TGC.CurrentWeek()
+  local list = {}
+  for _, win in ipairs(sheet.wins or {}) do
+    if win.plus and TGC.InWindow(win.w, weekNow) then
+      local kind = "MS piece"
+      if win.spec == "OS" then kind = "OS"
+      elseif win.tier then kind = "MS tier" end
+      local name = type(win.itemName) == "string" and win.itemName or ""
+      if name == "" then name = "item " .. tostring(win.item or "") end
+      list[#list + 1] = {
+        itemName = name,
+        kind = kind,
+        week = win.w,
+        thisWeek = win.w == weekNow,
+        t = win.t or 0,
+        when = TGC.FormatWhen(win.t),
+        n = win.n or 0,
+      }
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.t ~= b.t then return a.t > b.t end
+    return a.n > b.n
+  end)
+  return list
+end
+
+function TGC.ClearRecord()
+  local ok, why = TGC.CanMutate()
+  if not ok then
+    TGC.Print(why)
+    return false, why
+  end
+  local previous = TGC.db
+  local fresh = TGC.NewDB(previous.guild)
+  local settings = type(previous.settings) == "table" and previous.settings or {}
+  fresh.settings.seconds = tonumber(settings.seconds) or fresh.settings.seconds
+  fresh.settings.resetDay = tonumber(settings.resetDay) or fresh.settings.resetDay
+  fresh.settings.resetHour = tonumber(settings.resetHour) or fresh.settings.resetHour
+  fresh.settings.officerMax = tonumber(settings.officerMax) or fresh.settings.officerMax
+  if type(previous.roles) == "table" then fresh.roles = previous.roles end
+  fresh.group = TGC.ActiveGroup()
+  fresh.rev = (previous.rev or 0) + 1
+  fresh.updated = TGC.Now()
+  fresh.writer = TGC.PlayerName() or ""
+  if TGC.saved then TGC.saved.awardLinks = {} end
+  TGC.sessionDirty = false
+  TGC.pendingSnapshot = nil
+  TGC.InstallDB(fresh)
+  if TGC.Comm and TGC.Comm.SendSnapshot then TGC.Comm.SendSnapshot() end
+  if TGC.UI and TGC.UI.HideHistory then TGC.UI.HideHistory() end
+  if TGC.UI and TGC.UI.HideAttendanceHistory then TGC.UI.HideAttendanceHistory() end
+  TGC.Print("Cleared the loot record. Players, attendance, and awarded items are gone. Revision " .. fresh.rev .. " was sent.")
+  return true
 end
 
 function TGC.ReplaceDB(incoming)
@@ -1728,6 +1985,11 @@ function TGC.LogicTest()
   if #("D~1~" .. line) > 255 then return false, "award line is too long" end
   if not apply(line) then return false, "award helper" end
   if ada.current.other ~= 1 then return false, "helper did not count" end
+  local claw
+  for _, win in ipairs(ada.wins) do
+    if win.itemName == "Claw" then claw = win end
+  end
+  if not claw or claw.t ~= TGC._now or TGC.FormatWhen(claw.t) == "" then return false, "award date" end
   local wasLoaded = TGC.rosterLoaded
   TGC.rosterLoaded = false
   local unknown = { guild = nil }
@@ -1765,6 +2027,21 @@ function TGC.LogicTest()
   if not apply("A|100|alt1|1700001000|g^Ada^WARRIOR|alt") then return false, "alt attend" end
   local altSheet = TGC.Sheet(ada, "alt")
   if #ada.weeks ~= 4 or #altSheet.weeks ~= 1 or #altSheet.raids ~= 1 or altSheet.raids[1].t ~= 1700001000 then return false, "alt attendance isolated" end
+  if not apply("A|100|extra|30|g^Ada^WARRIOR|default") then return false, "same week second raid" end
+  local weeks = TGC.AttendanceWeeks("default")
+  if #weeks ~= 4 or weeks[1].week ~= 100 or weeks[1].count ~= 3 or weeks[1].id ~= "w100" or weeks[1].t ~= 10 then return false, "attendance weeks" end
+  if weeks[2].week ~= 99 or weeks[2].count ~= 1 or weeks[4].week ~= 97 then return false, "older lockouts" end
+  local settings = TGC.db.settings
+  if weeks[1].when ~= TGC.FormatWhen(TGC.WeekStart(100, settings.resetDay, settings.resetHour)) then return false, "week label" end
+  local people = TGC.WeekAttendees(100, "default")
+  if #people ~= 3 or people[1].name ~= "Ada" or people[1].class ~= "WARRIOR" then return false, "week attendees" end
+  if people[2].name ~= "Bea" or people[2].class ~= "PRIEST" or people[3].name ~= "Gus" then return false, "attendee order" end
+  if people[1].t ~= 10 then return false, "earliest stamp" end
+  if #TGC.WeekAttendees(99, "default") ~= 1 or TGC.WeekAttendees(99, "default")[1].name ~= "Ada" then return false, "older week attendees" end
+  local altWeeks = TGC.AttendanceWeeks("alt")
+  if #altWeeks ~= 1 or altWeeks[1].week ~= 100 or altWeeks[1].count ~= 1 or altWeeks[1].t ~= 1700001000 then return false, "alt attendance weeks" end
+  if #TGC.WeekAttendees(100) ~= 1 or TGC.WeekAttendees(100)[1].name ~= "Ada" then return false, "active group attendees" end
+  if #TGC.WeekAttendees(99) ~= 0 then return false, "alt has no older week" end
   if not apply("W|Ada|WARRIOR|999|0|MS|1|100|20|alt1|5||AltItem|alt") then return false, "alt win" end
   altSheet = TGC.Sheet(ada, "alt")
   if ada.current.other ~= 1 or ada.current.lockout ~= "lock1" then return false, "default current leaked" end
@@ -1998,6 +2275,81 @@ function TGC.LogicTest()
   TGC.GroupRoster = savedGroupRoster
   TGC.rosterLoaded = false
   TGC.roster = {}
+  local weekNow = TGC.CurrentWeek()
+  local histKey = TGC.Key("Hist Wren")
+  TGC.db.players[histKey] = {
+    name = "Hist Wren", class = "MAGE", spec = "", guild = true, joined = 1,
+    weeks = { weekNow }, raids = {},
+    wins = {
+      { w = weekNow, tier = false, spec = "MS", plus = true, item = 1, itemName = "Bryntroll", t = 20, n = 2, lockout = "manual" },
+      { w = weekNow, tier = true, spec = "MS", plus = true, item = 2, itemName = "Vanquisher", t = 30, n = 3, lockout = "manual" },
+      { w = weekNow - 7, tier = false, spec = "MS", plus = true, item = 3, itemName = "Ancient", t = 1, n = 1, lockout = "old" },
+      { w = weekNow, tier = false, spec = "MS", plus = false, item = 4, itemName = "Freeblade", t = 40, n = 4, lockout = "manual" },
+      { w = weekNow, tier = false, spec = "OS", plus = true, item = 5, itemName = "Oathbinder", t = 10, n = 1, lockout = "manual" },
+    },
+    current = { lockout = "", tier = 0, other = 0 },
+  }
+  local history = TGC.ScoreHistory(histKey)
+  if #history ~= 3 or history[1].itemName ~= "Vanquisher" or history[1].kind ~= "MS tier" or not history[1].thisWeek or history[1].when == "" then
+    return false, "history newest"
+  end
+  if history[2].itemName ~= "Bryntroll" or history[2].kind ~= "MS piece" then return false, "history piece" end
+  if history[3].itemName ~= "Oathbinder" or history[3].kind ~= "OS" then return false, "history os" end
+  if TGC.CurrentLockout().id ~= TGC.WeekLockId(weekNow) then return false, "week lockout id" end
+  if TGC.PlayerCurrent(TGC.db.players[histKey], TGC.CurrentLockout().id, false) ~= 1 then return false, "week piece current" end
+  if TGC.PlayerCurrent(TGC.db.players[histKey], TGC.CurrentLockout().id, true) ~= 1 then return false, "week tier current" end
+  TGC._group = false
+  local function pieceScore()
+    for _, scored in ipairs(TGC.RosterRows()) do
+      if scored.key == histKey then return scored.otherScore or 0 end
+    end
+    return 0
+  end
+  local scoreBefore = pieceScore()
+  local pieceBefore = TGC.PlayerCurrent(TGC.db.players[histKey], TGC.CurrentLockout().id, false)
+  local quietEdit = TGC.Print
+  TGC.Print = function() end
+  local added = TGC.AddPlayerItem("Hist Wren", "MAGE", "Bryntroll, the Bone Arbiter", "piece")
+  local scoreAfter = pieceScore()
+  local pieceAfter = TGC.PlayerCurrent(TGC.db.players[histKey], TGC.CurrentLockout().id, false)
+  local addedWin
+  for _, win in ipairs(TGC.db.players[histKey].wins) do
+    if win.itemName == "Bryntroll, the Bone Arbiter" and win.plus and win.spec == "MS" and not win.tier then addedWin = win end
+  end
+  local removed = addedWin and TGC.VoidWin("Hist Wren", addedWin.n, "Removed from the player window")
+  local scoreRestored = pieceScore()
+  local pieceRestored = TGC.PlayerCurrent(TGC.db.players[histKey], TGC.CurrentLockout().id, false)
+  TGC.Print = quietEdit
+  if TGC.ItemID("item:19019:0:0") ~= 19019 or TGC.ItemID("|cffa335ee|Hitem:19019:0:0:0|h[Thunderfury]|h|r") ~= 19019 then
+    TGC.Print = quietEdit
+    return false, "item id"
+  end
+  if not added or not addedWin or addedWin.t ~= TGC._now or pieceAfter ~= pieceBefore + 1 or scoreAfter <= scoreBefore then
+    return false, "add item"
+  end
+  if not removed or pieceRestored ~= pieceBefore or math.abs(scoreRestored - scoreBefore) > 0.0001 then
+    return false, "remove item"
+  end
+  local migrated = TGC.NewDB("Hour")
+  migrated.settings.resetHour = 15
+  TGC.Sanitize(migrated, "Hour")
+  if migrated.settings.resetHour ~= 8 then return false, "default hour" end
+  migrated.settings.resetHour = 11
+  TGC.Sanitize(migrated, "Hour")
+  if migrated.settings.resetHour ~= 11 then return false, "custom hour" end
+  TGC.db.settings.resetHour = 11
+  TGC.db.settings.seconds = 45
+  TGC.saved = { guilds = {}, awardLinks = { abc = { name = "Ada", n = 1 } } }
+  local revBeforeClear = TGC.db.rev or 0
+  TGC._group = false
+  local quietClear = TGC.Print
+  TGC.Print = function() end
+  local cleared = TGC.ClearRecord()
+  TGC.Print = quietClear
+  if not cleared or next(TGC.db.players) then return false, "clear players" end
+  if TGC.db.settings.seconds ~= 45 or TGC.db.settings.resetHour ~= 11 then return false, "clear kept settings" end
+  if (TGC.db.rev or 0) ~= revBeforeClear + 1 then return false, "clear rev" end
+  if TGC.saved.awardLinks.abc then return false, "clear links" end
   return true
   end
   local ok, a, b = pcall(run)

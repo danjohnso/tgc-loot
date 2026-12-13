@@ -10,6 +10,7 @@ local _, TGC = ...
 
 TGC.WINDOW = 6
 TGC.MEMBER_WEEKS = 4
+TGC.PUG_WEEKS = 2
 
 -- The default raid group keeps weeks, raids, wins, and current counts on the player.
 -- Any other group stores that same shape under player.tracks[group]. This read does not create a track.
@@ -29,12 +30,23 @@ end
 function TGC.WeekId(serverTime, resetDay, resetHour)
   if type(serverTime) ~= "number" then return 0 end
   resetDay = tonumber(resetDay) or 2
-  resetHour = tonumber(resetHour) or 15
+  resetHour = tonumber(resetHour) or 8
   if resetDay < 1 or resetDay > 7 then resetDay = 2 end
-  if resetHour < 0 or resetHour > 23 then resetHour = 15 end
+  if resetHour < 0 or resetHour > 23 then resetHour = 8 end
   -- 1970-01-01 was a Thursday. resetDay uses 1 = Monday ... 7 = Sunday, so Thursday is 4.
   local offset = (resetDay - 4) * 86400 + resetHour * 3600
   return math.floor((serverTime - offset) / 604800)
+end
+
+-- Unix stamp of the Tuesday reset that opens this lockout week.
+function TGC.WeekStart(week, resetDay, resetHour)
+  week = math.floor(tonumber(week) or 0)
+  resetDay = tonumber(resetDay) or 2
+  resetHour = tonumber(resetHour) or 8
+  if resetDay < 1 or resetDay > 7 then resetDay = 2 end
+  if resetHour < 0 or resetHour > 23 then resetHour = 8 end
+  local offset = (resetDay - 4) * 86400 + resetHour * 3600
+  return week * 604800 + offset
 end
 
 function TGC.InWindow(week, now)
@@ -74,8 +86,10 @@ function TGC.TrackStats(player, weekNow, category)
   return weeks, wins, personal, raids
 end
 
-function TGC.MemberStatus(inGuild, usingOwnRate)
-  if not inGuild then return "pug" end
+function TGC.MemberStatus(inGuild, usingOwnRate, weeks, pugRole)
+  if pugRole == nil then pugRole = not inGuild end
+  -- A PUG rank, or someone outside the guild, keeps a zero rate until two raid weeks in this window.
+  if pugRole and (tonumber(weeks) or 0) < (TGC.PUG_WEEKS or 2) then return "pug" end
   if usingOwnRate then return "established" end
   return "new"
 end
@@ -92,7 +106,7 @@ function TGC.GuildAverage(players, weekNow, category, isGuild, group)
   local function collect(establishedOnly)
     local wins, weeks = 0, 0
     for key, player in pairs(players or {}) do
-      if isGuild(key, player) then
+      if isGuild(key, player) and not (TGC.IsPugPlayer and TGC.IsPugPlayer(key, player)) then
         local attended, taken = TGC.TrackStats(TGC.Sheet(player, group), weekNow, category)
         -- Four weeks keeps a single raid from defining the guild average.
         local include = establishedOnly and attended >= TGC.MEMBER_WEEKS or (not establishedOnly and attended > 0)
@@ -108,6 +122,15 @@ function TGC.GuildAverage(players, weekNow, category, isGuild, group)
 end
 
 function TGC.PlayerCurrent(player, lockoutId, category)
+  -- A week id such as w100 is the lockout. Count contested wins from that week.
+  local week = type(lockoutId) == "string" and tonumber(lockoutId:match("^w(%d+)$"))
+  if week and player then
+    local count = 0
+    for _, win in ipairs(player.wins or {}) do
+      if win.w == week and CountsFor(win, category) then count = count + 1 end
+    end
+    return count
+  end
   local current = player and player.current
   if not current or lockoutId == nil or lockoutId == "" or current.lockout ~= lockoutId then return 0 end
   if category == "OS" then return current.os or 0 end
@@ -247,8 +270,9 @@ function TGC.Evaluate(responses, players, weekNow, tier, lockoutId, isGuild, gro
     local category = response.choice == "OS" and "OS" or contestCategory
     local weeks, wins, personal, raids = TGC.TrackStats(sheet, weekNow, category)
     local inGuild = isGuild(response.key, player) and true or false
+    local pugRole = TGC.IsPugPlayer and TGC.IsPugPlayer(response.key, player) or not inGuild
     local rowAvg = average(category)
-    local status = TGC.MemberStatus(inGuild, (personal or 0) > (rowAvg or 0))
+    local status = TGC.MemberStatus(inGuild, (personal or 0) > (rowAvg or 0), weeks, pugRole)
     local rate = TGC.EffectiveRate(status, personal, rowAvg)
     local current = TGC.PlayerCurrent(sheet, lockoutId, category)
     return {
@@ -267,6 +291,7 @@ function TGC.Evaluate(responses, players, weekNow, tier, lockoutId, isGuild, gro
       current = current,
       status = status,
       statusLetter = TGC.StatusLetter(status),
+      rank = TGC.DisplayRank and TGC.DisplayRank(response.key, player, weeks) or nil,
       guildAvg = rowAvg,
     }
   end
@@ -353,10 +378,26 @@ function TGC.SelfTest()
     if not condition then fails[#fails + 1] = message end
   end
 
-  local boundary = -118800 -- Tuesday 15:00 UTC, the default week start
+  local boundary = -118800 -- Tuesday 15:00, kept so an explicit hour still lands on the boundary
   check(TGC.WeekId(boundary, 2, 15) == 0, "week starts on Tuesday 15:00 UTC")
   check(TGC.WeekId(boundary - 1, 2, 15) == -1, "week rolls back before the reset")
   check(TGC.WeekId(boundary + 604800, 2, 15) == 1, "week advances seven days later")
+  local eight = -144000 -- Tuesday 08:00 on the server clock, the lockout boundary
+  check(TGC.WeekId(eight, 2, 8) == 0, "week starts on Tuesday 08:00")
+  check(TGC.WeekId(eight - 1, 2, 8) == -1, "week rolls back before 08:00")
+  check(TGC.WeekStart(0, 2, 8) == eight, "week 0 opens at Tuesday 08:00")
+  check(TGC.WeekId(TGC.WeekStart(100, 2, 8), 2, 8) == 100, "week start round trip")
+  local weekPlayer = {
+    wins = {
+      { w = 100, tier = false, spec = "MS", plus = true, lockout = "manual" },
+      { w = 99, tier = true, spec = "MS", plus = true, lockout = "manual" },
+      { w = 100, tier = false, spec = "OS", plus = true, lockout = "other" },
+      { w = 100, tier = false, spec = "MS", plus = false, lockout = "manual" },
+    },
+  }
+  check(TGC.PlayerCurrent(weekPlayer, "w100", false) == 1, "week lockout counts this week's piece")
+  check(TGC.PlayerCurrent(weekPlayer, "w100", true) == 0, "week lockout ignores another week's tier")
+  check(TGC.PlayerCurrent(weekPlayer, "w100", "OS") == 1, "week lockout counts this week's off spec")
   check(TGC.InWindow(95, 100) and TGC.InWindow(100, 100) and not TGC.InWindow(94, 100), "window is six weeks")
 
   local function guild(key, player) return player and player.guild end
@@ -466,6 +507,33 @@ function TGC.SelfTest()
     if row.key == "gus" then gusRow = row end
   end
   check(gusRow and gusRow.status == "pug" and regular.currentOnly, "a guest stays a guest after four raids")
+  check(TGC.MemberStatus(true, false, 1, true) == "pug", "pug rank with one week stays a pug")
+  check(TGC.MemberStatus(true, false, 2, true) == "new", "pug rank with two weeks uses the member rate")
+  local often = blank("Often", false)
+  attend(often, 99, "o99")
+  attend(often, 100, "o100")
+  local promoted = TGC.Evaluate({
+    { key = "often", name = "Often", choice = "MS" },
+    { key = "bea", name = "Bea", choice = "MS" },
+  }, { ada = ada, bea = bea, often = often }, 100, false, "r100", guild)
+  local oftenRow
+  for _, row in ipairs(promoted.rows) do
+    if row.key == "often" then oftenRow = row end
+  end
+  check(oftenRow and oftenRow.status == "new" and not promoted.currentOnly, "two raid weeks lift a pug")
+  check(oftenRow and oftenRow.rate > 0 and math.abs(oftenRow.rate - oftenRow.guildAvg) < 1e-9, "a frequent pug uses the guild average")
+  local savedRoster, savedLoaded = TGC.roster, TGC.rosterLoaded
+  TGC.rosterLoaded = true
+  TGC.roster = {
+    ada = { name = "Ada", rankIndex = 3, rankName = "Raider" },
+    pip = { name = "Pip", rankIndex = 5, rankName = "PUG" },
+    rio = { name = "Rio", rankIndex = 4, rankName = "Member" },
+  }
+  local rankOk = TGC.DisplayRank("ada", { name = "Ada", guild = true }, 1) == "Raider"
+    and TGC.DisplayRank("pip", { name = "Pip", guild = true }, 1) == "PUG"
+    and TGC.DisplayRank("pip", { name = "Pip", guild = true }, 2) == "Member"
+  TGC.roster, TGC.rosterLoaded = savedRoster, savedLoaded
+  check(rankOk, "guild rank replaces new member")
 
   local winner, still, pending = TGC.PickRolls(even.tied, function(row)
     if row.key == "ada" then return 40 end

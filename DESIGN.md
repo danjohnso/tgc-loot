@@ -1,6 +1,6 @@
 # TGC Loot
 
-Guild loot addon for World of Warcraft Forever. Contested main-spec items use a 6-week weighted score. Lowest score wins.
+Guild loot addon for World of Warcraft Forever as an extension to Gargul. Contested main-spec items use a 6-week weighted score. Lowest score wins.
 
 ## Requirements
 
@@ -32,28 +32,73 @@ Each loot category is scored seperately.
 
 Score = (# of items won this lockout that others also rolled on) + (2 x 6-week rate).
 
-The 6-week rate is contested wins divided by raid weeks attended, inside the current six-week window. Weeks roll forward. The week starts Tuesday at 15:00 UTC.
+The 6-week rate is contested wins divided by raid weeks attended, inside the current six-week window. Weeks roll forward. The week starts Tuesday at 8:00 server time, and that week is the lockout. Attendance history lists those weeks for the active raid group. Choosing a week shows who was recorded present.
 
-A guild wide average rate should be calculated every week as well. New guild members will use this rate until their own rate is higher.
+A guild wide average rate should be calculated every week as well. Guild members use this rate until their own rate is higher. The scores list shows each player's guild rank.
 
-If someone is in the raid and not a guild member, they are considered a PUG. When PUGs are rolling, the weekly factor should not be used and scores should function more as a MS>OS+1 system specific to the current raid.
+PUG is a guild rank as well as anyone who is not in the guild. While a PUG is rolling, the weekly factor is not used and scores work from the current week's contested items. A PUG with two raid weeks inside the six-week window moves up to the next guild rank, and the weekly rate applies to them again. A PUG rank does not count toward the guild average.
 
-## Roles
+## Test Run
 
-There are several roles that should be configured in the addon options.
+A raid has 10 players: Winde, Sunash, Quatra, Drobnic, Crocco, Davy, Kehalani, Dns, Zug, and PUG1.
+These are all guild players except PUG1.
 
-### Loot Master
+### Week 1
 
-When master looter is enabled for a group, if the person is an officer or the guild master, ask to start a run. Runs should be dated. Ask to confirm the other roles configured in the addon defaults. Loot that gets picked up should be tracked as part of the run.
+Week 1 is the first week on record. All 10 players are marked present before the first roll. Nobody has a prior win, so every opening score is 0.00 and a tie breaks on the higher roll. Every win this week is a main-spec piece or a tier token. There are no off-spec wins. One roller on a main-spec item is free.
 
-### Pack Mule(s)
+| # | Item | Contest | Rolls | Score at the roll | Result |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Bryntroll | MS piece | Winde 82, Quatra 67, Sunash 41 | 0.00, 0.00, 0.00 | Winde wins the roll. +1 MS piece. |
+| 2 | Vanquisher token | MS tier | Drobnic 90, Sunash 55, Crocco 12 | 0.00, 0.00, 0.00 | Drobnic wins the roll. +1 MS tier. |
+| 3 | Glorenzelg | MS piece | Winde 95, Crocco 70, Davy 44, Kehalani 18 | 3.00, 0.22, 0.22, 0.22 | Crocco wins. Winde is last on score. +1 MS piece. |
+| 4 | Cryptmaker | MS piece, one roller | Dns 50 | 0.44 | Dns wins. Free, no +1. |
+| 5 | Death's Choice | MS piece | Zug 88, Dns 30 | 0.44, 0.44 | Zug wins the roll. +1 MS piece. |
+| 6 | Oathbinder | MS piece, PUG1 rolling | PUG1 73, Dns 60, Winde 40 | 0.00, 0.00, 1.00 | Weekly rate is off for this item. PUG1 wins the tie. +1 MS piece, left out of the guild average. |
+| 7 | Tiny Abomination | MS piece, one roller | Kehalani 20 | 0.67 | Kehalani wins. Free, no +1. |
 
-Players can be designated targets to auto assign certain quality items too. This can be configured by a screen that allows typing in items as well as the name of who they should go to. There should also be a way to send all items of a certain quality to a person.
+Saved record after those awards. Every player has 1 week of attendance. The score is the current-lockout +1 count plus twice the rate. A new member uses the guild average until their own rate is higher. PUG1's rate stays 0. Guild averages are MS tier 0.11 (1/9), MS piece 0.33 (3/9), and OS 0.00.
 
-### Enchanter
+| Player | Guild | Weeks | Tier +1 | Piece +1 | OS +1 | Tier score | Piece score | OS score |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Winde | yes | 1 | 0 | 1 | 0 | 0.22 | 3.00 | 0.00 |
+| Sunash | yes | 1 | 0 | 0 | 0 | 0.22 | 0.67 | 0.00 |
+| Quatra | yes | 1 | 0 | 0 | 0 | 0.22 | 0.67 | 0.00 |
+| Drobnic | yes | 1 | 1 | 0 | 0 | 3.00 | 0.67 | 0.00 |
+| Crocco | yes | 1 | 0 | 1 | 0 | 0.22 | 3.00 | 0.00 |
+| Davy | yes | 1 | 0 | 0 | 0 | 0.22 | 0.67 | 0.00 |
+| Kehalani | yes | 1 | 0 | 0 | 0 | 0.22 | 0.67 | 0.00 |
+| Dns | yes | 1 | 0 | 0 | 0 | 0.22 | 0.67 | 0.00 |
+| Zug | yes | 1 | 0 | 1 | 0 | 0.22 | 3.00 | 0.00 |
+| PUG1 | no | 1 | 0 | 1 | 0 | 0.00 | 1.00 | 0.00 |
 
-An enchanter should be designated for the run to disenchant items that are not wanted as well as green quality items.
+Cryptmaker and Tiny Abomination are saved on Dns and Kehalani as main-spec wins with no +1. They do not change the counts or the scores above.
 
-### Banker
+### Week 2
 
-Person in charge of items for the guild bank.
+The same 10 players are present. This is a new lockout, so the current-lockout count starts at 0. The week 1 +1s stay in the six-week rate, and each player now has 2 weeks attended. Winde, Crocco, and Zug open at 1.00 on pieces. Drobnic opens at 1.00 on tier. The other guild members open at 0.33 on pieces and 0.11 on tier. PUG1 opens at 0.00. There are no off-spec wins.
+
+| # | Item | Contest | Rolls | Score at the roll | Result |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Shadow's Edge | MS piece | Sunash 80, Quatra 40, Winde 99 | 0.33, 0.33, 1.00 | Sunash wins the tie. Winde's 99 loses. +1 MS piece. |
+| 2 | Conqueror token | MS tier | Drobnic 95, Crocco 62, Kehalani 15 | 1.00, 0.11, 0.11 | Crocco wins the tie. Drobnic's 95 loses. +1 MS tier. |
+| 3 | Ramaladni's Blade | MS piece | Quatra 55, Davy 20, Sunash 10 | 0.44, 0.44, 2.00 | Quatra wins the tie. Sunash is last on score. +1 MS piece. |
+| 4 | Hersir's Greatspear | MS piece, one roller | Dns 48 | 0.56 | Dns wins. Free, no +1. |
+| 5 | Val'anyr | MS piece, PUG1 rolling | Sunash 90, Davy 70, PUG1 40 | 1.00, 0.00, 0.00 | Weekly rate is off for this item. Davy wins the tie with PUG1. Sunash's 90 loses. +1 MS piece. |
+
+Saved record after those awards. The score is this lockout's +1 count plus twice the six-week rate. Guild averages are MS tier 0.11 (2/18), MS piece 0.33 (6/18), and OS 0.00. PUG1's week 1 piece still does not raise a guest's score.
+
+| Player | Guild | Weeks | Tier this lockout | Piece this lockout | Tier score | Piece score | OS score |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Winde | yes | 2 | 0 | 0 | 0.22 | 1.00 | 0.00 |
+| Sunash | yes | 2 | 0 | 1 | 0.22 | 2.00 | 0.00 |
+| Quatra | yes | 2 | 0 | 1 | 0.22 | 2.00 | 0.00 |
+| Drobnic | yes | 2 | 0 | 0 | 1.00 | 0.67 | 0.00 |
+| Crocco | yes | 2 | 1 | 0 | 2.00 | 1.00 | 0.00 |
+| Davy | yes | 2 | 0 | 1 | 0.22 | 2.00 | 0.00 |
+| Kehalani | yes | 2 | 0 | 0 | 0.22 | 0.67 | 0.00 |
+| Dns | yes | 2 | 0 | 0 | 0.22 | 0.67 | 0.00 |
+| Zug | yes | 2 | 0 | 0 | 0.22 | 1.00 | 0.00 |
+| PUG1 | no | 2 | 0 | 0 | 0.00 | 0.00 | 0.00 |
+
+Hersir's Greatspear is saved on Dns as a main-spec win with no +1. Winde, Crocco, and Zug still carry their week 1 piece +1. Drobnic still carries the week 1 tier +1.

@@ -70,7 +70,7 @@ function TGC.NewDB(guild)
     guild = guild or "",
     nextWin = 0,
     group = "default",
-    settings = { seconds = 30, resetDay = 2, resetHour = 15, officerMax = 1 },
+    settings = { seconds = 30, resetDay = 2, resetHour = 8, officerMax = 1 },
     roles = { enchanter = "", banker = "", bankItems = {}, mules = {} },
     lockout = lockout,
     lockouts = { default = lockout },
@@ -289,7 +289,7 @@ function TGC.Encode(db, forSum)
     table.concat({
       tostring(settings.seconds or 30),
       tostring(settings.resetDay or 2),
-      tostring(settings.resetHour or 15),
+      tostring(settings.resetHour or 8),
       tostring(settings.officerMax or 1),
     }, "|"),
     table.concat({
@@ -438,7 +438,7 @@ function TGC.Decode(text)
   db.settings = {
     seconds = math.floor(Clamp(settings[1], 5, 180, 30)),
     resetDay = math.floor(Clamp(settings[2], 1, 7, 2)),
-    resetHour = math.floor(Clamp(settings[3], 0, 23, 15)),
+    resetHour = math.floor(Clamp(settings[3], 0, 23, 8)),
     officerMax = math.floor(Clamp(settings[4], 0, 10, 1)),
   }
 

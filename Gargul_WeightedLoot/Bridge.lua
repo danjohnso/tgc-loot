@@ -108,18 +108,17 @@ function TGC.PrepareWeighted(entries)
     local name = TGC.GargulName(roll.player)
     local key = TGC.Key(name)
     if choice and key then
-      local id = key .. "\0" .. choice
       local amount = tonumber(roll.amount) or 0
-      local prev = best[id]
-      if not prev or amount > prev.roll then
-        best[id] = { key = key, name = name, class = roll.class, choice = choice, roll = amount }
+      -- The first roll stands. A later roll from the same player is ignored.
+      if not best[key] then
+        best[key] = { key = key, name = name, class = roll.class, choice = choice, roll = amount }
       end
     end
   end
   local responses = {}
   for _, response in pairs(best) do responses[#responses + 1] = response end
   local tier = TGC.ItemIsTier(GL.RollOff.CurrentRollOff.itemID)
-  local lockId = TGC.db.lockout and TGC.db.lockout.id or ""
+  local lockId = TGC.CurrentLockout().id
   local result = TGC.Evaluate(responses, TGC.db.players, TGC.CurrentWeek(), tier, lockId, function(key, player)
     return TGC.PlayerIsGuild(key, player)
   end, TGC.ActiveGroup())
@@ -228,10 +227,7 @@ function TGC.OnGargulAward(entry)
   local name = TGC.GargulName(winner)
   local key = TGC.Key(name)
   if not key then return end
-  if not TGC.db.lockout or TGC.db.lockout.id == "" then
-    if not TGC.StartLockout("Raid") then return end
-  end
-  local lockId = TGC.db.lockout and TGC.db.lockout.id or ""
+  local lockId = TGC.CurrentLockout().id
   local itemID = tonumber(entry.itemID) or TGC.ItemID(entry.itemLink)
   local best = {}
   local className = ""
@@ -240,14 +236,12 @@ function TGC.OnGargulAward(entry)
     local rollName = TGC.GargulName(roll.player)
     local rollKey = TGC.Key(rollName)
     if choice and rollKey then
-      local id = rollKey .. "\0" .. choice
       local amount = tonumber(roll.amount) or 0
-      local prev = best[id]
-      if not prev or amount > prev.roll then
-        best[id] = { key = rollKey, name = rollName, class = roll.class, choice = choice, roll = amount }
-      end
-      if rollKey == key and type(roll.class) == "string" and roll.class ~= "" then
-        className = roll.class:upper()
+      if not best[rollKey] then
+        best[rollKey] = { key = rollKey, name = rollName, class = roll.class, choice = choice, roll = amount }
+        if rollKey == key and type(roll.class) == "string" and roll.class ~= "" then
+          className = roll.class:upper()
+        end
       end
     end
   end
@@ -331,19 +325,55 @@ function TGC.EnsureTierBox()
   TGC.SyncTierBox()
 end
 
-function TGC.MaybePromptLockout()
-  if TGC.prompted or not TGC.WeightedEnabled() then return end
+function TGC.InjectMasterLooterDialog(dialog)
   local GL = TGC.Gargul()
-  if not GL or not GL.User or not GL.User.isEffectiveMasterLooter or not GL.User:isEffectiveMasterLooter() then return end
-  local ok = TGC.CanMutate()
-  if not ok then return end
-  local lock = TGC.db and TGC.db.lockout
-  if lock and lock.id ~= "" then return end
+  local Window = GL and GL.Interface and GL.Interface:get(dialog, "Window")
+  local AceGUI = GL and (GL.AceGUI or (LibStub and LibStub("AceGUI-3.0")))
+  if not Window or not Window.AddChild or not AceGUI then return end
+
+  Window:SetHeight(230)
+
+  local spacer = AceGUI:Create("SimpleGroup")
+  spacer:SetLayout("FILL")
+  spacer:SetFullWidth(true)
+  spacer:SetHeight(8)
+  Window:AddChild(spacer)
+
+  local label = AceGUI:Create("Label")
+  label:SetFontObject(GameFontNormal)
+  label:SetFullWidth(true)
+  label:SetJustifyH("CENTER")
+  label:SetText("Weighted loot is on. Lowest score wins.")
+  Window:AddChild(label)
+
+  local scores = AceGUI:Create("Button")
+  scores:SetText("Scores")
+  scores:SetHeight(20)
+  scores:SetWidth(90)
+  scores:SetCallback("OnClick", function()
+    if TGC.UI and TGC.UI.Show then TGC.UI.Show() end
+  end)
+  Window:AddChild(scores)
+
+  local gap = AceGUI:Create("SimpleGroup")
+  gap:SetLayout("FILL")
+  gap:SetWidth(12)
+  gap:SetHeight(10)
+  Window:AddChild(gap)
+
+  local action = AceGUI:Create("Button")
+  action:SetText("Take Attendance")
+  action:SetHeight(20)
+  action:SetWidth(110)
+  action:SetCallback("OnClick", function()
+    if TGC.RecordAttendance then TGC.RecordAttendance() end
+  end)
+  Window:AddChild(action)
   TGC.prompted = true
-  GL.Interface.Dialogs.PopupDialog:open({
-    question = "Start a weighted loot lockout for this raid? Attendance is taken from the current group.",
-    OnYes = function() TGC.StartLockout("Raid") end,
-  })
+end
+
+function TGC.MaybePromptLockout()
+  -- The week is the lockout. It opens on its own Tuesday at 8:00 server.
 end
 
 local function PaintAfter(row, entry)
@@ -471,8 +501,21 @@ function TGC.HookGargul()
 
     local help = GL.AceGUI:Create("Label")
     help:SetFullWidth(true)
-    help:SetText("\n/gl tgc opens scores. /gl tgc lockout MC starts a run. /gl tgc attendance reviews names. Check Tier on the roll window for a tier token. /roll is main spec and /roll 99 is off spec.")
+    help:SetText("\n/gl tgc opens scores. /gl tgc attendance reviews names. /gl tgc history lists past lockouts. The lockout is the week from Tuesday at 8:00 server. /gl tgc clear confirm erases the test record. Check Tier on the roll window for a tier token. /roll is main spec and /roll 99 is off spec.")
     Parent:AddChild(help)
+  end
+
+  local dialog = GL.Interface and GL.Interface.MasterLooterDialog
+  if dialog and type(dialog.draw) == "function" and not dialog.tgcWeighted then
+    local drawDialog = dialog.draw
+    dialog.draw = function(self, ...)
+      local shown = self.isVisible
+      drawDialog(self, ...)
+      if shown or not self.isVisible or not TGC.WeightedEnabled() then return end
+      local ok, err = pcall(TGC.InjectMasterLooterDialog, self)
+      if not ok then TGC.Debug(err) end
+    end
+    dialog.tgcWeighted = true
   end
 
   if GL.Commands and GL.Commands.Dictionary then
@@ -506,13 +549,14 @@ function TGC.Slash(text)
   elseif cmd == "spec" then
     TGC.DeclareSpec(rest)
   elseif cmd == "lockout" then
-    TGC.StartLockout(rest)
+    local lock = TGC.CurrentLockout()
+    TGC.Print("The lockout is the week, from Tuesday at 8:00 server. This week is " .. lock.id .. ".")
   elseif cmd == "attendance" then
     TGC.RecordAttendance()
+  elseif cmd == "history" then
+    if TGC.UI and TGC.UI.ShowAttendanceHistory then TGC.UI.ShowAttendanceHistory() end
   elseif cmd == "group" then
     TGC.UseGroup(rest)
-  elseif cmd == "tier" then
-    TGC.ToggleTierItem()
   elseif cmd == "push" then
     local ok, why = TGC.CanMutate()
     if not ok then
@@ -525,6 +569,12 @@ function TGC.Slash(text)
     TGC.PullSnapshot()
   elseif cmd == "scores" then
     if TGC.UI and TGC.UI.Show then TGC.UI.Show() end
+  elseif cmd == "clear" then
+    if (rest or ""):lower() ~= "confirm" then
+      TGC.Print("This erases players, attendance, and awarded items, then sends the empty record. Settings stay. /gl tgc clear confirm")
+      return
+    end
+    TGC.ClearRecord()
   elseif cmd == "void" then
     local name, n, reason = (rest or ""):match("^(.-)%s+(%d+)%s+(.+)$")
     if not name or name == "" or not reason then
@@ -534,9 +584,10 @@ function TGC.Slash(text)
     TGC.VoidWin(name, tonumber(n), reason)
   elseif cmd == "help" then
     TGC.Print("Lowest score wins. /roll is main spec, /roll 99 is off spec. Gargul awards the item.")
-    TGC.Print("/gl tgc — scores. /gl tgc lockout MC — start a run. /gl tgc attendance — names.")
-    TGC.Print("/gl tgc tier — toggle a tier token. /gl tgc group alt — separate sheet.")
+    TGC.Print("/gl tgc — scores. The lockout is the week from Tuesday at 8:00 server. /gl tgc attendance — names. /gl tgc history — past lockouts.")
+    TGC.Print("/gl tgc group alt — separate sheet. Mark a tier token with the Tier box on the roll window.")
     TGC.Print("/gl tgc void Name 12 reason — exceptional correction. /gl tgc push or pull — sync.")
+    TGC.Print("/gl tgc clear confirm — erase players, attendance, and awarded items.")
     TGC.Print("/gl tgc on or off. /gl tgc spec Fury — declare a main spec.")
   else
     TGC.Print("Unknown command. /gl tgc help")
